@@ -18,6 +18,7 @@ os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 sys.dont_write_bytecode = True
 
 from server.approvals_loader import ApprovalsLoadError, load_approvals
+from server.adapters.trellis_mem import TrellisMemService
 from server.contracts import SourceResult
 from server.redact import redact_json
 from server.registry import SOURCE_DEFINITIONS, SOURCE_IDS, connected_adapters
@@ -32,6 +33,7 @@ WEB_DIR = ROOT / "web"
 APPROVALS_PATH = ROOT / "approvals.yml"
 
 scheduler = SourceScheduler(SOURCE_DEFINITIONS, connected_adapters())
+trellis_mem_service = TrellisMemService()
 
 
 @asynccontextmanager
@@ -92,6 +94,18 @@ def source_detail(source_id: str, page: int = Query(1, ge=1), limit: int = Query
     if source_id not in SOURCE_IDS:
         raise HTTPException(status_code=404, detail="unknown source id")
     return _json_response(_paginate_result(scheduler.source(source_id), page=page, limit=limit))
+
+
+@app.get("/api/sources/trellis-mem/buckets")
+def trellis_mem_buckets() -> JSONResponse:
+    return _json_response(trellis_mem_service.refresh_buckets().to_dict())
+
+
+@app.get("/api/sources/trellis-mem/search")
+def trellis_mem_search(bucket: str = Query(...), q: str = Query(...)) -> JSONResponse:
+    result = trellis_mem_service.search(bucket, q)
+    status_code = 400 if result.status == "error" and result.error_code in {"permission_denied", "parse_error"} else 200
+    return _json_response(result.to_dict(), status_code=status_code)
 
 
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

@@ -8,6 +8,8 @@ from server.adapters.agentos_runs import AgentosRunsAdapter
 from server.adapters.hooks import HooksAdapter
 from server.adapters.mcp_config import McpConfigAdapter
 from server.adapters.skills import SkillsAdapter
+from server.adapters.tmux import TmuxAdapter
+from server.adapters.trellis_tasks import TrellisTasksAdapter
 from server.contracts import SourceResult
 
 
@@ -27,8 +29,8 @@ class SourceDefinition:
 
 
 SOURCE_DEFINITIONS: list[SourceDefinition] = [
-    SourceDefinition("tmux", "tmux", "tmux"),
-    SourceDefinition("trellis-tasks", "trellis tasks", "trellis_tasks"),
+    SourceDefinition("tmux", "tmux", "tmux", TmuxAdapter),
+    SourceDefinition("trellis-tasks", "trellis tasks", "trellis_tasks", TrellisTasksAdapter),
     SourceDefinition("trellis-mem", "trellis mem", "trellis_mem"),
     SourceDefinition("claude-sessions", "claude sessions", "claude_sessions"),
     SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness"),

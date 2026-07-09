@@ -82,6 +82,19 @@ h3 { margin: 0; font-size: 19px; }
 .run-action, .run-gates, .run-error { margin: 12px 0 0; color: var(--muted); line-height: 1.5; }
 .run-error { color: var(--red); }
 .run-footer { margin-top: 12px; color: var(--muted); font-size: 12px; }
+.tmux-empty { border-left: 6px solid var(--gray); }
+.tmux-pane { border-left: 6px solid var(--green); }
+.task-warning { border-radius: 14px; padding: 10px 12px; background: #faedc8; color: #85580f; font-weight: 700; }
+.task-project { border-left: 6px solid var(--yellow); }
+.task-list { display: grid; gap: 8px; margin-top: 12px; }
+.task-row { display: grid; grid-template-columns: 92px 180px 1fr; gap: 10px; align-items: center; font-size: 13px; }
+.task-status { border-radius: 999px; padding: 4px 8px; background: #ece5d2; color: var(--muted); font-size: 12px; font-weight: 700; }
+.mem-card { border-left: 6px solid var(--accent); }
+.mem-form { display: grid; grid-template-columns: minmax(180px, 0.8fr) minmax(180px, 1fr) auto; gap: 10px; margin: 12px 0; }
+.mem-form select, .mem-form input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fffdf3; color: var(--ink); font: inherit; }
+.mem-results { display: grid; gap: 10px; }
+.mem-result { border: 1px solid var(--line); border-radius: 16px; padding: 12px; background: rgba(255,255,255,0.5); }
+.excerpt { margin: 8px 0 0; padding: 10px; border-radius: 12px; background: #ece5d2; color: var(--ink); line-height: 1.5; }
 
 @media (max-width: 820px) {
   .source-grid { grid-template-columns: 1fr; }
@@ -89,4 +102,5 @@ h3 { margin: 0; font-size: 19px; }
   .command-row { grid-template-columns: 1fr; }
   .copy-button, .display-only { min-height: 38px; }
   .detail-fields { grid-template-columns: 1fr; }
+  .task-row, .mem-form { grid-template-columns: 1fr; }
 }

@@ -6,6 +6,7 @@ const statusClass = {
   error: "status-error",
 };
 let selectedSourceId = null;
+let trellisMemBuckets = [];
 
 function text(value) {
   return value == null ? "" : String(value);
@@ -71,6 +72,9 @@ function sourceSummary(result) {
   if (data.id === "skills") return `${data.count || 0} skills`;
   if (data.id === "hooks") return `${data.count || 0} events · ${data.item_count || 0} hooks`;
   if (data.id === "mcp-config") return `${data.count || 0} declared servers`;
+  if (data.id === "tmux") return `${data.count || 0} panes · ${(data.sockets_checked || []).length} sockets`;
+  if (data.id === "trellis-tasks") return `${data.count || 0} tasks · ${(data.parse_failures || []).length} failures`;
+  if (data.id === "trellis-mem") return "user-triggered search";
   if (data.id === "agentos-runs") {
     const partial = result.partial === true ? " · partial" : "";
     return `${data.count || 0} runs · ${data.scan_ms ?? 0}ms${partial}`;
@@ -93,12 +97,26 @@ function renderSourceDetail(result) {
   meta.textContent = `${text(data.name || data.id)} · ${result.status} · ${items.length}/${data.total_items ?? items.length} shown`;
 
   if (!items.length) {
-    root.append(el("p", "empty-detail", "no items"));
+    if (data.id === "tmux") renderTmux(root, result);
+    else if (data.id === "trellis-mem") renderTrellisMem(root);
+    else root.append(el("p", "empty-detail", "no items"));
     return;
   }
 
   if (data.id === "agentos-runs") {
     renderAgentosRuns(root, items);
+    return;
+  }
+  if (data.id === "tmux") {
+    renderTmux(root, result);
+    return;
+  }
+  if (data.id === "trellis-tasks") {
+    renderTrellisTasks(root, result);
+    return;
+  }
+  if (data.id === "trellis-mem") {
+    renderTrellisMem(root);
     return;
   }
 
@@ -115,6 +133,112 @@ function renderSourceDetail(result) {
     card.append(rows);
     root.append(card);
   }
+}
+
+function renderTmux(root, result) {
+  const data = result.data || {};
+  const sockets = data.sockets_checked || [];
+  if (result.status === "empty") {
+    const card = el("article", "detail-card tmux-empty");
+    card.append(el("h3", "", "tmux 未运行"));
+    card.append(el("p", "summary", `checked sockets: ${sockets.join(", ") || "none"}`));
+    root.append(card);
+    return;
+  }
+  for (const item of data.items || []) {
+    const card = el("article", "detail-card tmux-pane");
+    card.append(el("h3", "", `${text(item.socket)} · ${text(item.session_name)}:${text(item.window_index)}.${text(item.pane_index)}`));
+    card.append(el("p", "summary", `${text(item.pane_current_command)} · pid ${text(item.pane_pid)}`));
+    card.append(el("code", "path", text(item.pane_current_path)));
+    root.append(card);
+  }
+}
+
+function renderTrellisTasks(root, result) {
+  const data = result.data || {};
+  const failures = data.parse_failures || [];
+  if (failures.length) {
+    const warn = el("div", "task-warning", `解析失败 ${failures.length} 项，当前结果为 partial`);
+    root.append(warn);
+  }
+  const groups = new Map();
+  for (const item of data.items || []) {
+    const key = item.project || "unknown";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  for (const [project, rows] of groups) {
+    const card = el("article", "detail-card task-project");
+    const counts = rows.reduce((acc, item) => {
+      const key = item.status || "<none>";
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {});
+    card.append(el("h3", "", `${project} · ${rows.length} tasks`));
+    card.append(el("p", "summary", Object.entries(counts).map(([key, value]) => `${key}:${value}`).join(" · ")));
+    const list = el("div", "task-list");
+    for (const item of rows.slice(0, 12)) {
+      const row = el("div", "task-row");
+      row.append(el("span", "task-status", text(item.status)));
+      row.append(el("strong", "", text(item.task_id)));
+      row.append(el("span", "", text(item.title || item.assignee || item.priority)));
+      list.append(row);
+    }
+    card.append(list);
+    root.append(card);
+  }
+}
+
+async function renderTrellisMem(root) {
+  const card = el("article", "detail-card mem-card");
+  card.append(el("h3", "", "trellis mem search"));
+  const form = el("form", "mem-form");
+  const select = document.createElement("select");
+  const input = document.createElement("input");
+  input.type = "search";
+  input.placeholder = "keyword, max 100 chars";
+  input.maxLength = 100;
+  const button = el("button", "copy-button", "search");
+  button.type = "submit";
+  form.append(select, input, button);
+  const meta = el("p", "summary", "loading buckets");
+  const results = el("div", "mem-results");
+  card.append(form, meta, results);
+  root.append(card);
+
+  try {
+    const payload = await getJson("/api/sources/trellis-mem/buckets");
+    trellisMemBuckets = payload.data?.items || [];
+    select.replaceChildren(...trellisMemBuckets.map((bucket) => {
+      const option = document.createElement("option");
+      option.value = bucket.id;
+      option.textContent = `${bucket.label} (${bucket.sessions})`;
+      return option;
+    }));
+    meta.textContent = `${trellisMemBuckets.length} buckets · UI sends bucket id only`;
+  } catch (error) {
+    meta.textContent = `bucket load error: ${error.message}`;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    results.replaceChildren();
+    meta.textContent = "searching";
+    const params = new URLSearchParams({ bucket: select.value, q: input.value });
+    try {
+      const payload = await getJson(`/api/sources/trellis-mem/search?${params.toString()}`);
+      meta.textContent = `${payload.status} · ${payload.data?.count || 0} hits`;
+      for (const item of payload.data?.items || []) {
+        const row = el("article", "mem-result");
+        row.append(el("h3", "", `${text(item.session_id)} · score ${text(item.score)}`));
+        row.append(el("p", "summary", `${text(item.cwd)} · hits ${text(item.hit_count)} · ${text(item.updated)}`));
+        for (const snippet of item.excerpts || []) row.append(el("p", "excerpt", text(snippet)));
+        results.append(row);
+      }
+    } catch (error) {
+      meta.textContent = `search error: ${error.message}`;
+    }
+  });
 }
 
 function healthClass(value) {
