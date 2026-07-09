@@ -19,6 +19,8 @@ sys.dont_write_bytecode = True
 
 from server.approvals_loader import ApprovalsLoadError, load_approvals
 from server.adapters.trellis_mem import TrellisMemService
+from server.adapters.claude_sessions import ClaudeSessionsAdapter
+from server.adapters.codex_events import CodexEventsAdapter
 from server.contracts import SourceResult
 from server.redact import redact_json
 from server.registry import SOURCE_DEFINITIONS, SOURCE_IDS, connected_adapters
@@ -32,7 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "web"
 APPROVALS_PATH = ROOT / "approvals.yml"
 
-scheduler = SourceScheduler(SOURCE_DEFINITIONS, connected_adapters())
+ADAPTERS = connected_adapters()
+scheduler = SourceScheduler(SOURCE_DEFINITIONS, ADAPTERS)
 trellis_mem_service = TrellisMemService()
 
 
@@ -105,6 +108,36 @@ def trellis_mem_buckets() -> JSONResponse:
 def trellis_mem_search(bucket: str = Query(...), q: str = Query(...)) -> JSONResponse:
     result = trellis_mem_service.search(bucket, q)
     status_code = 400 if result.status == "error" and result.error_code in {"permission_denied", "parse_error"} else 200
+    return _json_response(result.to_dict(), status_code=status_code)
+
+
+@app.get("/api/sources/claude-sessions/files")
+def claude_session_files(project: str = Query(...)) -> JSONResponse:
+    adapter = ADAPTERS.get("claude-sessions")
+    if not isinstance(adapter, ClaudeSessionsAdapter):
+        raise HTTPException(status_code=404, detail="claude sessions adapter unavailable")
+    result = adapter.project_files_result(project)
+    status_code = 400 if result.status == "error" and result.error_code == "permission_denied" else 200
+    return _json_response(result.to_dict(), status_code=status_code)
+
+
+@app.get("/api/sources/claude-sessions/session")
+def claude_session_detail(project: str = Query(...), file: str = Query(...)) -> JSONResponse:
+    adapter = ADAPTERS.get("claude-sessions")
+    if not isinstance(adapter, ClaudeSessionsAdapter):
+        raise HTTPException(status_code=404, detail="claude sessions adapter unavailable")
+    result = adapter.session_result(project, file)
+    status_code = 400 if result.status == "error" and result.error_code == "permission_denied" else 200
+    return _json_response(result.to_dict(), status_code=status_code)
+
+
+@app.get("/api/sources/codex-events/tail")
+def codex_events_tail(file: str = Query(...), token: str | None = Query(None)) -> JSONResponse:
+    adapter = ADAPTERS.get("codex-events")
+    if not isinstance(adapter, CodexEventsAdapter):
+        raise HTTPException(status_code=404, detail="codex events adapter unavailable")
+    result = adapter.tail_result(file, token)
+    status_code = 400 if result.status == "error" and result.error_code == "permission_denied" else 200
     return _json_response(result.to_dict(), status_code=status_code)
 
 

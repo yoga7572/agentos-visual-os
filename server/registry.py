@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from server.adapters.agentos_runs import AgentosRunsAdapter
+from server.adapters.claude_sessions import ClaudeSessionsAdapter
+from server.adapters.codex_events import CodexEventsAdapter
 from server.adapters.hooks import HooksAdapter
 from server.adapters.mcp_config import McpConfigAdapter
 from server.adapters.skills import SkillsAdapter
@@ -32,13 +34,13 @@ SOURCE_DEFINITIONS: list[SourceDefinition] = [
     SourceDefinition("tmux", "tmux", "tmux", TmuxAdapter),
     SourceDefinition("trellis-tasks", "trellis tasks", "trellis_tasks", TrellisTasksAdapter),
     SourceDefinition("trellis-mem", "trellis mem", "trellis_mem"),
-    SourceDefinition("claude-sessions", "claude sessions", "claude_sessions"),
+    SourceDefinition("claude-sessions", "claude sessions", "claude_sessions", ClaudeSessionsAdapter),
     SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness"),
     SourceDefinition("agentos-runs", "agentos runs", "agentos_runs", AgentosRunsAdapter),
     SourceDefinition("skills", "skills", "skills", SkillsAdapter),
     SourceDefinition("mcp-config", "MCP 配置清单（声明态）", "mcp_config", McpConfigAdapter),
     SourceDefinition("hooks", "hooks", "hooks", HooksAdapter),
-    SourceDefinition("codex-events", "codex 事件流", "codex_events"),
+    SourceDefinition("codex-events", "codex 事件流", "codex_events", CodexEventsAdapter),
 ]
 
 

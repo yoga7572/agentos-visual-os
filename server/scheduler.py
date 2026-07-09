@@ -17,7 +17,10 @@ def _empty_source(source: SourceDefinition, limit: int | None = None) -> dict[st
     }
     if limit is not None:
         data["limit"] = limit
-    return SourceResult.empty("adapter not connected in S1", data=data).to_dict()
+    if source.id == "claude-sessions":
+        data.update({"building": True, "project_count": 0, "session_file_count": 0, "memory_file_count": 0})
+        return SourceResult.empty("claude sessions index building in background", data=data).to_dict()
+    return SourceResult.empty("adapter not collected yet", data=data).to_dict()
 
 
 def _exception_result(exc: BaseException) -> SourceResult:
@@ -73,7 +76,6 @@ class SourceScheduler:
 
     async def start(self) -> None:
         self._stopping.clear()
-        await self.collect_initial()
         self._tasks = [asyncio.create_task(self._loop(source_id)) for source_id in self.adapters]
 
     async def stop(self) -> None:

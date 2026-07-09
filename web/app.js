@@ -7,6 +7,7 @@ const statusClass = {
 };
 let selectedSourceId = null;
 let trellisMemBuckets = [];
+let codexTailState = { file: null, token: null, timer: null };
 
 function text(value) {
   return value == null ? "" : String(value);
@@ -75,6 +76,11 @@ function sourceSummary(result) {
   if (data.id === "tmux") return `${data.count || 0} panes · ${(data.sockets_checked || []).length} sockets`;
   if (data.id === "trellis-tasks") return `${data.count || 0} tasks · ${(data.parse_failures || []).length} failures`;
   if (data.id === "trellis-mem") return "user-triggered search";
+  if (data.id === "claude-sessions") {
+    const building = data.building ? " · building" : "";
+    return `${data.project_count || 0} projects · ${data.session_file_count || 0} sessions · ${data.memory_file_count || 0} memory${building}`;
+  }
+  if (data.id === "codex-events") return `${data.count || 0} event files · ${data.scan_ms ?? 0}ms`;
   if (data.id === "agentos-runs") {
     const partial = result.partial === true ? " · partial" : "";
     return `${data.count || 0} runs · ${data.scan_ms ?? 0}ms${partial}`;
@@ -99,6 +105,8 @@ function renderSourceDetail(result) {
   if (!items.length) {
     if (data.id === "tmux") renderTmux(root, result);
     else if (data.id === "trellis-mem") renderTrellisMem(root);
+    else if (data.id === "claude-sessions") renderClaudeSessions(root, result);
+    else if (data.id === "codex-events") renderCodexEvents(root, result);
     else root.append(el("p", "empty-detail", "no items"));
     return;
   }
@@ -119,6 +127,14 @@ function renderSourceDetail(result) {
     renderTrellisMem(root);
     return;
   }
+  if (data.id === "claude-sessions") {
+    renderClaudeSessions(root, result);
+    return;
+  }
+  if (data.id === "codex-events") {
+    renderCodexEvents(root, result);
+    return;
+  }
 
   for (const item of items) {
     const card = el("article", "detail-card");
@@ -133,6 +149,110 @@ function renderSourceDetail(result) {
     card.append(rows);
     root.append(card);
   }
+}
+
+async function renderClaudeSessions(root, result) {
+  const data = result.data || {};
+  if (data.building) {
+    root.append(el("p", "empty-detail", "index building in background; overview stays available"));
+    return;
+  }
+  for (const project of data.items || []) {
+    const card = el("article", "detail-card session-project");
+    const header = el("div", "run-header");
+    const title = el("div", "run-title");
+    title.append(el("h3", "", `${text(project.title)} · ${project.session_count || 0} sessions`));
+    title.append(el("p", "summary", `MEMORY.md: ${project.memory_md_present === true} · latest ${text(project.latest_mtime || "none")}`));
+    header.append(title);
+    const button = el("button", "copy-button", "open sessions");
+    button.type = "button";
+    header.append(button);
+    const list = el("div", "session-list");
+    card.append(header, list);
+    button.addEventListener("click", async () => {
+      list.replaceChildren(el("p", "summary", "loading session files"));
+      try {
+        const payload = await getJson(`/api/sources/claude-sessions/files?project=${encodeURIComponent(project.id)}`);
+        list.replaceChildren();
+        for (const file of payload.data?.items || []) {
+          const row = el("div", "session-row");
+          row.append(el("span", "task-status", `${file.line_count || 0} lines`));
+          row.append(el("strong", "", text(file.title)));
+          const open = el("button", "mini-button", "timeline");
+          open.type = "button";
+          row.append(open);
+          const timeline = el("div", "event-timeline");
+          open.addEventListener("click", async () => {
+            timeline.replaceChildren(el("p", "summary", "loading timeline"));
+            const params = new URLSearchParams({ project: project.id, file: file.id });
+            const detail = await getJson(`/api/sources/claude-sessions/session?${params.toString()}`);
+            timeline.replaceChildren();
+            for (const event of detail.data?.items || []) timeline.append(renderTimelineEvent(event));
+            if (!(detail.data?.items || []).length) timeline.append(el("p", "empty-detail", "no timeline rows"));
+          });
+          list.append(row, timeline);
+        }
+        if (!(payload.data?.items || []).length) list.append(el("p", "empty-detail", "no session files"));
+      } catch (error) {
+        list.replaceChildren(el("p", "run-error", `session list error: ${error.message}`));
+      }
+    });
+    root.append(card);
+  }
+}
+
+function renderTimelineEvent(event) {
+  const row = el("div", "timeline-row");
+  row.append(el("span", "event-type", text(event.type)));
+  if (event.item_type) row.append(el("span", "event-item", text(event.item_type)));
+  if (event.tool_name) row.append(el("span", "event-item", `tool ${text(event.tool_name)}`));
+  row.append(el("span", "event-time", text(event.timestamp || "no timestamp")));
+  return row;
+}
+
+function renderCodexEvents(root, result) {
+  const data = result.data || {};
+  const shell = el("div", "codex-shell");
+  const list = el("div", "codex-file-list");
+  const timeline = el("div", "event-timeline codex-timeline");
+  timeline.id = "codexTimeline";
+  shell.append(list, timeline);
+  root.append(shell);
+  for (const file of data.items || []) {
+    const row = el("button", "codex-file", `${text(file.basename)} · ${file.line_count_est || 0} lines`);
+    row.type = "button";
+    row.addEventListener("click", () => startCodexTail(file));
+    list.append(row);
+  }
+  if (!(data.items || []).length) list.append(el("p", "empty-detail", "no codex event files"));
+}
+
+async function pollCodexTail() {
+  if (!codexTailState.file || !codexTailState.token) return;
+  const timeline = document.getElementById("codexTimeline");
+  if (!timeline) return;
+  const params = new URLSearchParams({ file: codexTailState.file, token: codexTailState.token });
+  try {
+    const payload = await getJson(`/api/sources/codex-events/tail?${params.toString()}`);
+    codexTailState.token = payload.data?.next_token || codexTailState.token;
+    if (payload.data?.reset) timeline.append(el("div", "tail-reset", `reset: ${payload.data.reset_reason || "generation"}`));
+    for (const event of payload.data?.items || []) timeline.append(renderTimelineEvent(event));
+    if (payload.partial === true) timeline.append(el("div", "tail-partial", `partial: ${payload.data?.bad_line_count || 0} bad lines skipped`));
+  } catch (error) {
+    timeline.append(el("p", "run-error", `tail error: ${error.message}`));
+    clearInterval(codexTailState.timer);
+    codexTailState.timer = null;
+  }
+}
+
+function startCodexTail(file) {
+  codexTailState.file = file.id;
+  codexTailState.token = file.token;
+  const timeline = document.getElementById("codexTimeline");
+  if (timeline) timeline.replaceChildren(el("p", "summary", `tailing ${text(file.basename)} every 15s`));
+  if (codexTailState.timer) clearInterval(codexTailState.timer);
+  pollCodexTail();
+  codexTailState.timer = setInterval(pollCodexTail, 15000);
 }
 
 function renderTmux(root, result) {
