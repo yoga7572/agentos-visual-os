@@ -2,7 +2,37 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from server import main
+from server.contracts import SourceResult
 from server.main import MAX_LIMIT, app
+from server.registry import SourceDefinition
+from server.scheduler import SourceScheduler
+
+
+def test_overview_summary_is_computed_from_cached_source_statuses():
+    local_scheduler = SourceScheduler(
+        [SourceDefinition("a", "A", "a"), SourceDefinition("b", "B", "b"), SourceDefinition("c", "C", "c")],
+        {},
+    )
+    local_scheduler._cache["a"] = SourceResult(status="ok", reason="ok").to_dict()
+    local_scheduler._cache["b"] = SourceResult(status="degraded", error_code="truncated", partial=True, reason="partial").to_dict()
+    local_scheduler._cache["c"] = SourceResult.empty("empty").to_dict()
+
+    payload = local_scheduler.overview()
+
+    assert payload["summary"] == {"ok_count": 1, "degraded_count": 1, "error_count": 0, "empty_count": 1}
+
+
+def test_overview_summary_counts_error_with_partial_as_error_not_degraded():
+    # 契约 §2：error 必须显式亮红，不因 partial=True 被误归入 degraded 桶。
+    local_scheduler = SourceScheduler([SourceDefinition("a", "A", "a")], {})
+    local_scheduler._cache["a"] = SourceResult(
+        status="error", error_code="timeout", partial=True, reason="partial error"
+    ).to_dict()
+
+    payload = local_scheduler.overview()
+
+    assert payload["summary"]["error_count"] == 1
+    assert payload["summary"]["degraded_count"] == 0
 
 
 @pytest.mark.anyio
@@ -11,9 +41,30 @@ async def test_overview_returns_ten_empty_source_results():
         response = await client.get("/api/overview")
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload) == 10
-    assert {item["status"] for item in payload} == {"empty"}
-    assert {item["error_code"] for item in payload} == {"none"}
+    assert len(payload["sources"]) == 10
+    assert payload["summary"] == {"ok_count": 0, "degraded_count": 0, "error_count": 0, "empty_count": 10}
+    assert {item["status"] for item in payload["sources"]} == {"empty"}
+    assert {item["error_code"] for item in payload["sources"]} == {"none"}
+
+
+@pytest.mark.anyio
+async def test_overview_summary_reflects_degraded_source(monkeypatch):
+    class FakeScheduler:
+        def overview(self):
+            return {
+                "summary": {"ok_count": 1, "degraded_count": 1, "error_count": 0, "empty_count": 0},
+                "sources": [
+                    {"status": "ok", "error_code": "none", "partial": False, "data": {"id": "ok"}},
+                    {"status": "degraded", "error_code": "truncated", "partial": True, "data": {"id": "bad"}},
+                ],
+            }
+
+    monkeypatch.setattr(main, "scheduler", FakeScheduler())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/overview")
+
+    assert response.status_code == 200
+    assert response.json()["summary"]["degraded_count"] == 1
 
 
 @pytest.mark.anyio

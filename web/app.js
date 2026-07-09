@@ -81,6 +81,10 @@ function sourceSummary(result) {
     return `${data.project_count || 0} projects · ${data.session_file_count || 0} sessions · ${data.memory_file_count || 0} memory${building}`;
   }
   if (data.id === "codex-events") return `${data.count || 0} event files · ${data.scan_ms ?? 0}ms`;
+  if (data.id === "qmd-freshness") {
+    const stale = data.stale === true ? "stale" : "fresh";
+    return `${data.doc_count || 0} indexed · delta ${data.delta_seconds ?? "n/a"}s · ${stale}`;
+  }
   if (data.id === "agentos-runs") {
     const partial = result.partial === true ? " · partial" : "";
     return `${data.count || 0} runs · ${data.scan_ms ?? 0}ms${partial}`;
@@ -107,6 +111,7 @@ function renderSourceDetail(result) {
     else if (data.id === "trellis-mem") renderTrellisMem(root);
     else if (data.id === "claude-sessions") renderClaudeSessions(root, result);
     else if (data.id === "codex-events") renderCodexEvents(root, result);
+    else if (data.id === "qmd-freshness") renderQmdFreshness(root, result);
     else root.append(el("p", "empty-detail", "no items"));
     return;
   }
@@ -135,6 +140,10 @@ function renderSourceDetail(result) {
     renderCodexEvents(root, result);
     return;
   }
+  if (data.id === "qmd-freshness") {
+    renderQmdFreshness(root, result);
+    return;
+  }
 
   for (const item of items) {
     const card = el("article", "detail-card");
@@ -149,6 +158,19 @@ function renderSourceDetail(result) {
     card.append(rows);
     root.append(card);
   }
+}
+
+function renderQmdFreshness(root, result) {
+  const data = result.data || {};
+  const card = el("article", `detail-card qmd-card ${data.stale === true ? "qmd-stale" : "qmd-fresh"}`);
+  card.append(el("h3", "", data.stale === true ? "QMD index stale" : "QMD index fresh"));
+  card.append(el("p", "summary", text(result.reason)));
+  const rows = el("dl", "detail-fields");
+  for (const key of ["index_last_updated", "wiki_latest_mtime", "wiki_latest_file", "delta_seconds", "stale", "doc_count", "wiki_doc_count", "source"]) {
+    rows.append(el("dt", "", key), el("dd", "", renderValue(data[key])));
+  }
+  card.append(rows);
+  root.append(card);
 }
 
 async function renderClaudeSessions(root, result) {
@@ -430,10 +452,24 @@ async function loadSourceDetail(sourceId) {
   }
 }
 
-function renderOverview(items) {
+function renderHealthBar(summary) {
+  const bar = document.getElementById("healthBar");
+  const ok = summary?.ok_count || 0;
+  const degraded = summary?.degraded_count || 0;
+  const errors = summary?.error_count || 0;
+  const empty = summary?.empty_count || 0;
+  const status = errors > 0 ? "error" : degraded > 0 ? "degraded" : empty > 0 ? "empty" : "ok";
+  bar.className = `health-bar ${statusClass[status] || "status-empty"}`;
+  bar.textContent = `ok ${ok} · degraded ${degraded} · error ${errors} · empty ${empty}`;
+}
+
+function renderOverview(payload) {
+  const items = Array.isArray(payload) ? payload : payload.sources || [];
+  const summary = Array.isArray(payload) ? null : payload.summary || {};
   const root = document.getElementById("overview");
   const meta = document.getElementById("overviewMeta");
   root.replaceChildren();
+  renderHealthBar(summary);
   meta.textContent = `${items.length} cards · ${new Date().toLocaleTimeString()}`;
 
   for (const result of items) {

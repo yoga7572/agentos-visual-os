@@ -39,6 +39,21 @@ def _exception_result(exc: BaseException) -> SourceResult:
     )
 
 
+def overview_summary(results: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {"ok_count": 0, "degraded_count": 0, "error_count": 0, "empty_count": 0}
+    for result in results:
+        status = result.get("status")
+        if status == "ok":
+            counts["ok_count"] += 1
+        elif status == "error":
+            counts["error_count"] += 1
+        elif status == "degraded" or result.get("partial") is True:
+            counts["degraded_count"] += 1
+        elif status == "empty":
+            counts["empty_count"] += 1
+    return counts
+
+
 class SourceScheduler:
     def __init__(self, sources: list[SourceDefinition], adapters: dict[str, Adapter]) -> None:
         self.sources = sources
@@ -86,8 +101,9 @@ class SourceScheduler:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
-    def overview(self) -> list[dict[str, Any]]:
-        return [deepcopy(self._cache[source.id]) for source in self.sources]
+    def overview(self) -> dict[str, Any]:
+        sources = [deepcopy(self._cache[source.id]) for source in self.sources]
+        return {"summary": overview_summary(sources), "sources": sources}
 
     def source(self, source_id: str) -> dict[str, Any]:
         return deepcopy(self._cache[source_id])

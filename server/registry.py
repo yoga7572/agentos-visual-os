@@ -9,6 +9,7 @@ from server.adapters.claude_sessions import ClaudeSessionsAdapter
 from server.adapters.codex_events import CodexEventsAdapter
 from server.adapters.hooks import HooksAdapter
 from server.adapters.mcp_config import McpConfigAdapter
+from server.adapters.qmd_freshness import QmdFreshnessAdapter
 from server.adapters.skills import SkillsAdapter
 from server.adapters.tmux import TmuxAdapter
 from server.adapters.trellis_tasks import TrellisTasksAdapter
@@ -35,7 +36,7 @@ SOURCE_DEFINITIONS: list[SourceDefinition] = [
     SourceDefinition("trellis-tasks", "trellis tasks", "trellis_tasks", TrellisTasksAdapter),
     SourceDefinition("trellis-mem", "trellis mem", "trellis_mem"),
     SourceDefinition("claude-sessions", "claude sessions", "claude_sessions", ClaudeSessionsAdapter),
-    SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness"),
+    SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness", QmdFreshnessAdapter),
     SourceDefinition("agentos-runs", "agentos runs", "agentos_runs", AgentosRunsAdapter),
     SourceDefinition("skills", "skills", "skills", SkillsAdapter),
     SourceDefinition("mcp-config", "MCP 配置清单（声明态）", "mcp_config", McpConfigAdapter),
