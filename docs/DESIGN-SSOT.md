@@ -51,7 +51,7 @@ SourceResult = {
 
 **写面收敛（可机械证明，r2 强化）**：服务对九类源路径**零写**；自身写只落 `var/`。验收 = 写面审计测试：启动服务+全 API 打一轮前后，对九类源根 + **本仓 var/ 以外全路径**做 **inode+size+mtime+hash 四元 manifest 前后 diff** 断言零变更（比 find -newer 强：mtime 复原/同戳重建也逃不过 hash）；subprocess 命令类（tmux/trellis）另用 **fs_usage 采样覆盖服务生命周期**抽查；`PYTHONDONTWRITEBYTECODE=1` 由 main.py 启动器强制注入并测试断言。
 
-## 3. 九类源适配器规格（v1.1 修订版）
+## 3. 适配器规格（九类源→10 适配器，trellis 拆 tasks/mem；v1.1 修订版）
 
 | 适配器 | interval | 关键约束（含 r1 修订） |
 |---|---|---|

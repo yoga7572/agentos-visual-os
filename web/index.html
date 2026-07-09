@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>agentOS Visual OS</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <p class="eyebrow">127.0.0.1 only · read-only projection</p>
+        <h1>agentOS Visual OS</h1>
+        <p class="lede">本机人在环只读聚合面板。无写请求、无执行按钮。</p>
+      </header>
+
+      <section class="panel approvals-panel">
+        <div class="section-title">
+          <h2>待批准队列</h2>
+          <span id="approvalsMeta" class="meta">loading</span>
+        </div>
+        <div id="approvals" class="approval-list"></div>
+      </section>
+
+      <section class="panel">
+        <div class="section-title">
+          <h2>九源概览</h2>
+          <span id="overviewMeta" class="meta">loading</span>
+        </div>
+        <div id="overview" class="source-grid"></div>
+      </section>
+    </main>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

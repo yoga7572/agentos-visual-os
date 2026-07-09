@@ -1,0 +1,24 @@
+- id: example-hook-deploy
+  title: Deploy an example hook
+  status: pending
+  risk_label: m2-approval (edits a settings file, human gate)
+  summary: Sample entry. Replace it with a change that needs your sign-off before you run it by hand.
+  artifact_paths:
+    - docs
+  deploy_pointer: docs/DESIGN-SSOT.md
+  commands:
+    - text: Review the settings change and apply it by hand
+- id: example-config-apply
+  title: Apply an example config change
+  status: pending
+  risk_label: m2-approval (edits a config file, human gate)
+  summary: Sample entry showing copyable commands and a display-only command.
+  artifact_paths:
+    - ops
+  deploy_pointer: ops/agentos.env.example
+  commands:
+    - text: mkdir -p ~/.agentos
+      copyable: true
+    - text: cp ops/agentos.env.example ~/.agentos/cockpit.env
+      copyable: true
+    - text: "./cockpit.sh  # restart by hand after the copy"
