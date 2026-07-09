@@ -27,6 +27,21 @@ TOKEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("long_hex", re.compile(r"(?<![A-Za-z0-9_])[0-9a-fA-F]{40,}(?![A-Za-z0-9_])")),
     ("long_b64", re.compile(r"(?<![A-Za-z0-9+=])[A-Za-z0-9+]{48,}={0,2}(?![A-Za-z0-9+=])")),
 ]
+PREFIX_TRIPWIRE_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(rf"(?<![A-Za-z0-9_]){prefix}[A-Za-z0-9_\u4e00-\u9fff-]{{8,64}}")
+    for prefix in [
+        r"sk-ant-",
+        r"sk-proj-",
+        r"sk-",
+        r"ghp_",
+        r"github_pat_",
+        r"glpat-",
+        r"hf_",
+        r"AIza",
+        r"AKIA",
+        r"xox[bpars]-",
+    ]
+]
 KEY_VALUE_RE = re.compile(
     r"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|cookie|password|passwd|pwd|session|authorization)[A-Za-z0-9_.-]*\s*=\s*)(?!\[REDACTED:)[^\s&;,'\"]+"
 )
@@ -74,6 +89,8 @@ def redact_string(value: str) -> str:
     redacted = KEY_VALUE_RE.sub(lambda m: f"{m.group(1)}[REDACTED:key_value]", redacted)
     for secret_type, pattern in TOKEN_PATTERNS:
         redacted = pattern.sub(f"[REDACTED:{secret_type}]", redacted)
+    for pattern in PREFIX_TRIPWIRE_PATTERNS:
+        redacted = pattern.sub("[REDACTED:prefix_tripwire]", redacted)
     return redacted
 
 

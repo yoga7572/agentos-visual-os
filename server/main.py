@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+from contextlib import asynccontextmanager
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,8 @@ sys.dont_write_bytecode = True
 from server.approvals_loader import ApprovalsLoadError, load_approvals
 from server.contracts import SourceResult
 from server.redact import redact_json
+from server.registry import SOURCE_DEFINITIONS, SOURCE_IDS, connected_adapters
+from server.scheduler import SourceScheduler
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 6890
@@ -27,21 +31,19 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "web"
 APPROVALS_PATH = ROOT / "approvals.yml"
 
-SOURCE_REGISTRY: list[dict[str, str]] = [
-    {"id": "tmux", "name": "tmux", "adapter": "tmux"},
-    {"id": "trellis-tasks", "name": "trellis tasks", "adapter": "trellis_tasks"},
-    {"id": "trellis-mem", "name": "trellis mem", "adapter": "trellis_mem"},
-    {"id": "claude-sessions", "name": "claude sessions", "adapter": "claude_sessions"},
-    {"id": "qmd-freshness", "name": "qmd freshness", "adapter": "qmd_freshness"},
-    {"id": "agentos-runs", "name": "agentos runs", "adapter": "agentos_runs"},
-    {"id": "skills", "name": "skills", "adapter": "skills"},
-    {"id": "mcp-config", "name": "MCP 配置清单（声明态）", "adapter": "mcp_config"},
-    {"id": "hooks", "name": "hooks", "adapter": "hooks"},
-    {"id": "codex-events", "name": "codex 事件流", "adapter": "codex_events"},
-]
-SOURCE_IDS = {source["id"] for source in SOURCE_REGISTRY}
+scheduler = SourceScheduler(SOURCE_DEFINITIONS, connected_adapters())
 
-app = FastAPI(title="agentOS Visual OS", docs_url=None, redoc_url=None)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await scheduler.start()
+    try:
+        yield
+    finally:
+        await scheduler.stop()
+
+
+app = FastAPI(title="agentOS Visual OS", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 def _json_response(payload: Any, status_code: int = 200) -> JSONResponse:
@@ -54,21 +56,25 @@ def _json_response(payload: Any, status_code: int = 200) -> JSONResponse:
     return JSONResponse(content=redacted, status_code=status_code)
 
 
-def _empty_source(source: dict[str, str], limit: int | None = None) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "id": source["id"],
-        "name": source["name"],
-        "adapter": source["adapter"],
-        "items": [],
-    }
-    if limit is not None:
-        data["limit"] = min(limit, MAX_LIMIT)
-    return SourceResult.empty("adapter not connected in S1", data=data).to_dict()
+def _paginate_result(result: dict[str, Any], page: int, limit: int) -> dict[str, Any]:
+    payload = deepcopy(result)
+    data = payload.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        return payload
+
+    bounded_limit = min(limit, MAX_LIMIT)
+    start = (page - 1) * bounded_limit
+    total_items = len(data["items"])
+    data["items"] = data["items"][start : start + bounded_limit]
+    data["page"] = page
+    data["limit"] = bounded_limit
+    data["total_items"] = total_items
+    return payload
 
 
 @app.get("/api/overview")
 def overview() -> JSONResponse:
-    return _json_response([_empty_source(source) for source in SOURCE_REGISTRY])
+    return _json_response(scheduler.overview())
 
 
 @app.get("/api/approvals")
@@ -83,12 +89,9 @@ def approvals() -> JSONResponse:
 
 @app.get("/api/sources/{source_id}")
 def source_detail(source_id: str, page: int = Query(1, ge=1), limit: int = Query(MAX_LIMIT, ge=1)) -> JSONResponse:
-    del page
     if source_id not in SOURCE_IDS:
         raise HTTPException(status_code=404, detail="unknown source id")
-    bounded_limit = min(limit, MAX_LIMIT)
-    source = next(item for item in SOURCE_REGISTRY if item["id"] == source_id)
-    return _json_response(_empty_source(source, limit=bounded_limit))
+    return _json_response(_paginate_result(scheduler.source(source_id), page=page, limit=limit))
 
 
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

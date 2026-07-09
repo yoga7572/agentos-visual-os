@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from server.adapters.hooks import HooksAdapter
+from server.adapters.mcp_config import McpConfigAdapter
+from server.adapters.skills import SkillsAdapter
+from server.contracts import SourceResult
+
+
+class Adapter(Protocol):
+    id: str
+    interval: int
+
+    def collect(self) -> SourceResult: ...
+
+
+@dataclass(frozen=True)
+class SourceDefinition:
+    id: str
+    name: str
+    adapter: str
+    factory: Callable[[], Adapter] | None = None
+
+
+SOURCE_DEFINITIONS: list[SourceDefinition] = [
+    SourceDefinition("tmux", "tmux", "tmux"),
+    SourceDefinition("trellis-tasks", "trellis tasks", "trellis_tasks"),
+    SourceDefinition("trellis-mem", "trellis mem", "trellis_mem"),
+    SourceDefinition("claude-sessions", "claude sessions", "claude_sessions"),
+    SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness"),
+    SourceDefinition("agentos-runs", "agentos runs", "agentos_runs"),
+    SourceDefinition("skills", "skills", "skills", SkillsAdapter),
+    SourceDefinition("mcp-config", "MCP 配置清单（声明态）", "mcp_config", McpConfigAdapter),
+    SourceDefinition("hooks", "hooks", "hooks", HooksAdapter),
+    SourceDefinition("codex-events", "codex 事件流", "codex_events"),
+]
+
+
+SOURCE_IDS = {source.id for source in SOURCE_DEFINITIONS}
+
+
+def connected_adapters() -> dict[str, Adapter]:
+    return {source.id: source.factory() for source in SOURCE_DEFINITIONS if source.factory is not None}
+

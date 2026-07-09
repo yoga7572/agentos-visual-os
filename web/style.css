@@ -32,7 +32,7 @@ h1 { font-family: Georgia, Palatino, serif; font-size: clamp(42px, 7vw, 82px); l
 h2 { margin: 0; font-family: Georgia, Palatino, serif; font-size: 30px; }
 .meta { color: var(--muted); font-size: 13px; }
 .approval-list { display: grid; gap: 14px; }
-.approval-card, .source-card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 16px; }
+.approval-card, .source-card, .detail-card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 16px; }
 .approval-header, .source-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
 h3 { margin: 0; font-size: 19px; }
 .risk, .status { border-radius: 999px; padding: 5px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
@@ -47,7 +47,8 @@ h3 { margin: 0; font-size: 19px; }
 .copy-button { background: var(--accent); color: white; cursor: pointer; }
 .display-only { display: grid; place-items: center; background: #e9e1cb; color: var(--muted); font-size: 12px; }
 .source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.source-card { border-top-width: 6px; }
+.source-card { border-top-width: 6px; cursor: pointer; transition: transform 160ms ease, box-shadow 160ms ease; }
+.source-card:hover, .source-card:focus { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(47, 40, 22, 0.14); outline: none; }
 .status-ok { border-top-color: var(--green); }
 .status-empty { border-top-color: var(--gray); }
 .status-degraded { border-top-color: var(--yellow); }
@@ -57,10 +58,16 @@ h3 { margin: 0; font-size: 19px; }
 .status-degraded .status { background: #faedc8; color: var(--yellow); }
 .status-error .status { background: #f7d5d1; color: var(--red); }
 .facts { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.detail-list { display: grid; gap: 12px; }
+.detail-fields { display: grid; grid-template-columns: minmax(110px, 0.28fr) 1fr; gap: 8px 12px; margin: 12px 0 0; }
+.detail-fields dt { color: var(--muted); font-size: 12px; }
+.detail-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.empty-detail { color: var(--muted); margin: 0; }
 
 @media (max-width: 820px) {
   .source-grid { grid-template-columns: 1fr; }
   .section-title, .approval-header, .source-top { flex-direction: column; align-items: flex-start; }
   .command-row { grid-template-columns: 1fr; }
   .copy-button, .display-only { min-height: 38px; }
+  .detail-fields { grid-template-columns: 1fr; }
 }

@@ -1,3 +1,5 @@
+import json
+
 from server.redact import redact_json, redact_string
 
 
@@ -55,3 +57,20 @@ def test_redact_control_injected_url_query_and_chinese_boundary():
     assert "[REDACTED:url_userinfo]" in redacted
     assert "[REDACTED:query]" in redacted
     assert "\u202e" not in redacted
+
+
+def test_redact_prefix_tripwire_covers_chinese_mixed_secret_fragments():
+    serialized = json.dumps(
+        redact_json({"k": "sk-ant-假串deadbeef1234567890abcdefgh"}),
+        ensure_ascii=False,
+    )
+    assert "[REDACTED:prefix_tripwire]" in serialized
+    for forbidden in ["sk-ant-", "假串", "deadbeef", "1234567890", "abcdefgh"]:
+        assert forbidden not in serialized
+
+    serialized = json.dumps(redact_json({"k": "ghp_中文断裂abcdef123456"}), ensure_ascii=False)
+    assert "[REDACTED:prefix_tripwire]" in serialized
+    for forbidden in ["ghp_", "中文断裂", "abcdef123456"]:
+        assert forbidden not in serialized
+
+    assert redact_string("这是sk测试文案") == "这是sk测试文案"
