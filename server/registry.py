@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from server.adapters.agentos_runs import AgentosRunsAdapter
 from server.adapters.hooks import HooksAdapter
 from server.adapters.mcp_config import McpConfigAdapter
 from server.adapters.skills import SkillsAdapter
@@ -31,7 +32,7 @@ SOURCE_DEFINITIONS: list[SourceDefinition] = [
     SourceDefinition("trellis-mem", "trellis mem", "trellis_mem"),
     SourceDefinition("claude-sessions", "claude sessions", "claude_sessions"),
     SourceDefinition("qmd-freshness", "qmd freshness", "qmd_freshness"),
-    SourceDefinition("agentos-runs", "agentos runs", "agentos_runs"),
+    SourceDefinition("agentos-runs", "agentos runs", "agentos_runs", AgentosRunsAdapter),
     SourceDefinition("skills", "skills", "skills", SkillsAdapter),
     SourceDefinition("mcp-config", "MCP 配置清单（声明态）", "mcp_config", McpConfigAdapter),
     SourceDefinition("hooks", "hooks", "hooks", HooksAdapter),
@@ -44,4 +45,3 @@ SOURCE_IDS = {source.id for source in SOURCE_DEFINITIONS}
 
 def connected_adapters() -> dict[str, Adapter]:
     return {source.id: source.factory() for source in SOURCE_DEFINITIONS if source.factory is not None}
-

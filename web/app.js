@@ -71,6 +71,10 @@ function sourceSummary(result) {
   if (data.id === "skills") return `${data.count || 0} skills`;
   if (data.id === "hooks") return `${data.count || 0} events · ${data.item_count || 0} hooks`;
   if (data.id === "mcp-config") return `${data.count || 0} declared servers`;
+  if (data.id === "agentos-runs") {
+    const partial = result.partial === true ? " · partial" : "";
+    return `${data.count || 0} runs · ${data.scan_ms ?? 0}ms${partial}`;
+  }
   return `${(data.items || []).length} items`;
 }
 
@@ -93,6 +97,11 @@ function renderSourceDetail(result) {
     return;
   }
 
+  if (data.id === "agentos-runs") {
+    renderAgentosRuns(root, items);
+    return;
+  }
+
   for (const item of items) {
     const card = el("article", "detail-card");
     const title = item.name || item.event || item.basename || item.dir_name || item.url_host || "item";
@@ -104,6 +113,63 @@ function renderSourceDetail(result) {
       rows.append(dt, dd);
     }
     card.append(rows);
+    root.append(card);
+  }
+}
+
+function healthClass(value) {
+  if (value === "ok") return "health-ok";
+  if (value === "pid_dead" || value === "failed" || value === "crashed") return "health-dead";
+  if (String(value).startsWith("unknown") || value === "legacy") return "health-unknown";
+  return "health-stale";
+}
+
+function renderBadge(label, value) {
+  return el("span", `run-badge ${healthClass(value)}`, `${label}: ${text(value)}`);
+}
+
+function renderAgentosRuns(root, items) {
+  for (const item of items) {
+    const card = el("article", `detail-card run-card ${item.kind === "legacy" ? "run-legacy" : ""}`);
+    const header = el("div", "run-header");
+    const title = el("div", "run-title");
+    title.append(el("h3", "", text(item.runTag || "run")));
+    title.append(el("p", "run-plan", text(item.plan_id || item.runRoot)));
+    header.append(title);
+    const badges = el("div", "run-badges");
+    badges.append(renderBadge("state", item.state));
+    badges.append(renderBadge("panel", item.panel_health));
+    if (item.kind === "legacy") badges.append(el("span", "run-badge health-unknown", "legacy"));
+    header.append(badges);
+    card.append(header);
+
+    const metrics = el("div", "run-metrics");
+    const status = item.node_status || {};
+    for (const key of ["done", "failed", "running", "pending"]) {
+      metrics.append(el("span", `node-pill node-${key}`, `${key} ${status[key] ?? 0}`));
+    }
+    card.append(metrics);
+
+    if ((item.pending_gates || []).length) {
+      const gates = el("div", "run-alert", `pending gates: ${item.pending_gates.join(", ")}`);
+      card.append(gates);
+    }
+
+    const action = item.next_action || {};
+    if (action.kind || action.reason) {
+      card.append(el("p", "run-action", `${text(action.kind || "next")}: ${text(action.reason)}`));
+    }
+
+    const footer = el("div", "run-footer");
+    footer.append(el("code", "path", text(item.runRoot)));
+    if (item.updated_at) footer.append(el("span", "", `updated ${text(item.updated_at)}`));
+    if (item.heartbeat_at) footer.append(el("span", "", `heartbeat ${text(item.heartbeat_at)}`));
+    card.append(footer);
+
+    if (item.gates) {
+      card.append(el("p", "run-gates", `gate audit: ${item.gates.total} total · ${item.gates.suppressed} suppressed · selected ${item.gates.selected_rules.join(", ") || "none"}`));
+    }
+    if (item.last_error) card.append(el("p", "run-error", text(item.last_error)));
     root.append(card);
   }
 }

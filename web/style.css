@@ -63,10 +63,29 @@ h3 { margin: 0; font-size: 19px; }
 .detail-fields dt { color: var(--muted); font-size: 12px; }
 .detail-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .empty-detail { color: var(--muted); margin: 0; }
+.run-card { border-left: 6px solid var(--accent); }
+.run-legacy { opacity: 0.72; border-left-color: var(--gray); }
+.run-header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.run-title { display: grid; gap: 4px; }
+.run-plan { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.run-badges, .run-metrics, .run-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.run-badge, .node-pill { border-radius: 999px; padding: 5px 9px; font-size: 12px; font-weight: 700; }
+.health-ok { background: #ddefd8; color: var(--green); }
+.health-stale { background: #faedc8; color: var(--yellow); }
+.health-dead { background: #f7d5d1; color: var(--red); }
+.health-unknown { background: #e7e7e0; color: var(--gray); }
+.run-metrics { margin-top: 14px; }
+.node-pill { background: #ece5d2; color: var(--ink); }
+.node-failed { background: #f7d5d1; color: var(--red); }
+.node-running { background: #dbeff0; color: var(--accent); }
+.run-alert { margin-top: 12px; border-radius: 14px; padding: 10px 12px; background: #faedc8; color: #85580f; font-weight: 700; }
+.run-action, .run-gates, .run-error { margin: 12px 0 0; color: var(--muted); line-height: 1.5; }
+.run-error { color: var(--red); }
+.run-footer { margin-top: 12px; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 820px) {
   .source-grid { grid-template-columns: 1fr; }
-  .section-title, .approval-header, .source-top { flex-direction: column; align-items: flex-start; }
+  .section-title, .approval-header, .source-top, .run-header { flex-direction: column; align-items: flex-start; }
   .command-row { grid-template-columns: 1fr; }
   .copy-button, .display-only { min-height: 38px; }
   .detail-fields { grid-template-columns: 1fr; }
