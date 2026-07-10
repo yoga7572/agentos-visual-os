@@ -3,41 +3,180 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>agentOS Visual OS</title>
+    <meta name="color-scheme" content="light" />
+    <title>agentOS Cockpit</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
-    <main class="shell">
-      <header class="hero">
-        <p class="eyebrow">127.0.0.1 only · read-only projection</p>
-        <h1>agentOS Visual OS</h1>
-        <p class="lede">本机人在环只读聚合面板。无写请求、无执行按钮。</p>
+    <div class="atmosphere" aria-hidden="true"></div>
+    <aside class="rail">
+      <div class="brand-block">
+        <span class="brand-mark">A/OS</span>
+        <div>
+          <strong>agentOS</strong>
+          <small>human command layer</small>
+        </div>
+      </div>
+      <nav class="rail-nav" aria-label="Cockpit sections">
+        <button class="nav-item active" data-view="today"><span>01</span>今日</button>
+        <button class="nav-item" data-view="orchestrate"><span>02</span>编排</button>
+        <button class="nav-item" data-view="observe"><span>03</span>观测</button>
+        <button class="nav-item" data-view="assets"><span>04</span>资产</button>
+        <button class="nav-item" data-view="harvest"><span>05</span>复盘</button>
+      </nav>
+      <div class="rail-status">
+        <div><i id="panelDot" class="status-dot"></i><span id="panelStatus">read BFF</span></div>
+        <div><i id="executorDot" class="status-dot"></i><span id="executorStatus">write sidecar</span></div>
+        <small>loopback only · two-process boundary</small>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="command-bar">
+        <div>
+          <p class="kicker">ONE OPERATOR / MANY AGENTS / VISIBLE WORK</p>
+          <h1 id="pageTitle">今日驾驶舱</h1>
+        </div>
+        <div class="command-metrics">
+          <span id="attentionMetric">待拍板 —</span>
+          <span id="runningMetric">运行中 —</span>
+          <time id="clock">--:--:--</time>
+        </div>
       </header>
 
-      <section class="panel approvals-panel">
-        <div class="section-title">
-          <h2>待批准队列</h2>
-          <span id="approvalsMeta" class="meta">loading</span>
+      <section id="view-today" class="view active" aria-labelledby="todayTitle">
+        <div class="hero-grid">
+          <article class="hero-copy">
+            <p class="section-index">01 / DECIDE</p>
+            <h2 id="todayTitle">先拍板，<br /><em>再让机器动。</em></h2>
+            <p>所有计划批准、运行 gate、异常接管都收在这里。不可逆动作不会被平台代拍。</p>
+            <button class="primary-action" data-go="orchestrate">派一个新目标 <span>↗</span></button>
+          </article>
+          <article class="attention-board">
+            <div class="panel-heading">
+              <div><span class="signal live"></span><strong>待你拍板</strong></div>
+              <span id="attentionCount" class="counter">0</span>
+            </div>
+            <div id="attentionList" class="stack-list"></div>
+          </article>
         </div>
-        <div id="approvals" class="approval-list"></div>
+
+        <div class="split-grid today-lower">
+          <article class="surface">
+            <div class="panel-heading">
+              <div><span class="signal"></span><strong>正在发生</strong></div>
+              <small id="fleetMeta">10s live projection</small>
+            </div>
+            <div id="runningList" class="run-list"></div>
+          </article>
+          <article class="surface ledger-surface">
+            <div class="panel-heading"><strong>最近收口</strong><small>durable evidence only</small></div>
+            <div id="completedList" class="ledger-list"></div>
+          </article>
+        </div>
       </section>
 
-      <section class="panel">
-        <div class="section-title">
-          <h2>十源概览</h2>
-          <span id="overviewMeta" class="meta">loading</span>
+      <section id="view-orchestrate" class="view" aria-labelledby="orchestrateTitle">
+        <div class="view-intro">
+          <p class="section-index">02 / ROUTE + PLAN</p>
+          <h2 id="orchestrateTitle">一句话进，<em>可审计划出。</em></h2>
+          <p>分诊只提建议；计划未经批准不会编译，编译未经派发不会执行。</p>
         </div>
-        <div id="healthBar" class="health-bar status-empty">waiting for first collection</div>
-        <div id="overview" class="source-grid"></div>
+        <div class="orchestrate-grid">
+          <form id="goalForm" class="surface goal-composer">
+            <label for="goalInput">目标</label>
+            <textarea id="goalInput" rows="6" maxlength="32768" placeholder="例如：调研三种本机 agent 执行通道，给出有证据的选型并独立复核"></textarea>
+            <label for="projectRootInput">目标项目根</label>
+            <input id="projectRootInput" value="/path/to/agentos-visual-os" />
+            <div class="form-foot">
+              <small>原始 goal 不落盘；只存脱敏标题与 SHA-256。</small>
+              <button type="submit" class="primary-action">生成任务信封</button>
+            </div>
+          </form>
+          <article class="surface plan-studio">
+            <div class="panel-heading">
+              <strong>计划台</strong>
+              <select id="goalSelect" aria-label="Select a goal"><option value="">选择 goal</option></select>
+            </div>
+            <div id="routeStrip" class="route-strip"></div>
+            <div id="planDag" class="dag-board"></div>
+            <div id="planActions" class="action-row"></div>
+            <details class="plan-editor">
+              <summary>高级：编辑 plan JSON</summary>
+              <textarea id="planEditor" rows="18" spellcheck="false"></textarea>
+              <button id="savePlanButton" class="secondary-action" type="button">按当前 SHA 保存草稿</button>
+            </details>
+          </article>
+        </div>
       </section>
 
-      <section class="panel">
-        <div class="section-title">
-          <h2>源详情</h2>
-          <span id="detailMeta" class="meta">click a source card</span>
+      <section id="view-observe" class="view" aria-labelledby="observeTitle">
+        <div class="view-intro compact">
+          <p class="section-index">03 / WATCH + INTERVENE</p>
+          <h2 id="observeTitle">不是后台摘要，<em>是过程直播。</em></h2>
         </div>
-        <div id="sourceDetail" class="detail-list"></div>
+        <div class="observe-grid">
+          <article class="surface observe-main">
+            <div id="observeHeader" class="run-hero"></div>
+            <div id="observeDag" class="dag-board large"></div>
+            <div class="control-deck">
+              <input id="controlRationale" placeholder="介入原因（必填）" />
+              <button type="button" data-control="pause">暂停</button>
+              <button type="button" data-control="resume">继续</button>
+              <button type="button" data-control="stop" class="danger-action">停止</button>
+              <button type="button" id="reconcileButton">从 durable 对账</button>
+            </div>
+            <div class="artifact-layout">
+              <div><h3>产物</h3><div id="artifactList" class="artifact-list"></div></div>
+              <pre id="artifactPreview" class="artifact-preview">选择一个产物查看脱敏预览</pre>
+            </div>
+          </article>
+          <article class="surface event-console">
+            <div class="panel-heading"><strong>Event Stream</strong><small id="streamState">polling</small></div>
+            <div id="eventList" class="event-list"></div>
+          </article>
+        </div>
       </section>
+
+      <section id="view-assets" class="view" aria-labelledby="assetsTitle">
+        <div class="view-intro compact">
+          <p class="section-index">04 / CAPABILITY PULSE</p>
+          <h2 id="assetsTitle">不是目录，<em>是活性盘点。</em></h2>
+        </div>
+        <div class="capability-intent">
+          <label for="capabilityObjectiveInput">本次能力目标（可选）</label>
+          <input id="capabilityObjectiveInput" placeholder="例如：用这个 skill 复盘指定会话；留空则采用该动作的安全默认目标" />
+          <small>按钮只生成待批准 plan，不会直接执行。</small>
+        </div>
+        <div id="assetMetrics" class="asset-metrics"></div>
+        <div class="split-grid">
+          <article class="surface"><div class="panel-heading"><strong>Skills · 30 天</strong><small>schema-aware usage scan</small></div><div id="skillList" class="asset-list"></div></article>
+          <article class="surface"><div class="panel-heading"><strong>MCP / Hooks</strong><small>声明态 × 调用态</small></div><div id="mcpList" class="asset-list"></div><h3 class="asset-subtitle">Launch Agents · 不虚报健康</h3><div id="scheduleList" class="asset-list compact"></div></article>
+        </div>
+        <article class="surface trellis-strip"><div class="panel-heading"><strong>Trellis 烂尾区</strong><small id="assetLimitations"></small></div><div id="trellisList" class="ledger-list"></div></article>
+      </section>
+
+      <section id="view-harvest" class="view" aria-labelledby="harvestTitle">
+        <div class="view-intro compact">
+          <p class="section-index">05 / FILE + LEARN</p>
+          <h2 id="harvestTitle">跑完不算完，<em>变成下次的资产。</em></h2>
+        </div>
+        <div class="harvest-grid">
+          <article class="surface"><div class="panel-heading"><strong>待沉淀</strong><small>completed without seal</small></div><div id="harvestQueue" class="stack-list"></div></article>
+          <form id="sealForm" class="surface seal-form">
+            <div class="panel-heading"><strong>封存并回流</strong><small>写项目 memory card · 不改全局 hook</small></div>
+            <label class="seal-option"><input id="writeMemoryCardInput" type="checkbox" checked /> 把复盘摘要写成可召回的项目 memory card</label>
+            <input id="memoryPathInput" placeholder="仅指针模式的 memory .md 路径（可选）" />
+            <input id="wikiPathsInput" placeholder="wiki 路径，逗号分隔（可选）" />
+            <input id="trellisKeyInput" placeholder="trellis mem key（可选）" />
+            <textarea id="retroInput" rows="5" placeholder="具体复盘摘要（写卡时至少 8 字）"></textarea>
+            <button type="submit" class="primary-action">写 memory card + seal 并标记 FILED</button>
+          </form>
+        </div>
+        <article class="surface audit-surface"><div class="panel-heading"><strong>审计时间线</strong><small>append-only · actor / action / result</small></div><div id="auditList" class="audit-list"></div></article>
+      </section>
+
+      <div id="toast" class="toast" hidden></div>
     </main>
     <script src="/app.js" defer></script>
   </body>

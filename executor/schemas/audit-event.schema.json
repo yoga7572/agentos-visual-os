@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentos.local/schemas/audit-event.v1.json",
+  "title": "AgentOS append-only audit event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ts", "actor", "action", "goal_id", "risk", "result"],
+  "properties": {
+    "ts": {"type": "string"},
+    "actor": {"enum": ["human", "system", "agent"]},
+    "action": {"type": "string", "maxLength": 160},
+    "goal_id": {"type": "string"},
+    "risk": {"enum": ["none", "local-write", "irreversible", "m2-approval"]},
+    "result": {"type": "string", "maxLength": 80},
+    "artifact_path": {"type": "string"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "details": {"type": "object"}
+  }
+}

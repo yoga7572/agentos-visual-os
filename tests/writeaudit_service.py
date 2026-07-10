@@ -31,6 +31,9 @@ SOURCE_IDS = [
     "mcp-config",
     "hooks",
     "codex-events",
+    "cc-live",
+    "fanout-live",
+    "proc-probe",
 ]
 STATIC_AUDIT_PATHS = [
     Path.home() / ".cache" / "qmd" / "index.sqlite",
@@ -124,6 +127,20 @@ def _manifest_hash(manifest: dict[str, FileManifest]) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, FileManifest):
+        return asdict(value)
+    if isinstance(value, dict):
+        return {key: _jsonable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _jsonable_diff(diff: dict[str, Any]) -> dict[str, Any]:
+    return _jsonable(diff)
+
+
 def _get_json(base_url: str, path: str, params: dict[str, str] | None = None) -> Any:
     query = f"?{urllib.parse.urlencode(params)}" if params else ""
     with urllib.request.urlopen(f"{base_url}{path}{query}", timeout=10) as response:
@@ -131,8 +148,9 @@ def _get_json(base_url: str, path: str, params: dict[str, str] | None = None) ->
 
 
 def _hit_readonly_endpoints(base_url: str) -> list[str]:
-    hit = ["/api/approvals", "/api/overview"]
+    hit = ["/api/approvals", "/api/overview", "/api/fleet"]
     _get_json(base_url, "/api/approvals")
+    _get_json(base_url, "/api/fleet")
     overview = _get_json(base_url, "/api/overview")
     sources = overview.get("sources", []) if isinstance(overview, dict) else []
     for source_id in SOURCE_IDS:
@@ -169,7 +187,7 @@ def main() -> int:
     after = {str(path): _snapshot_path(path) for path in paths}
     after["repo_without_var"] = _snapshot_repo_read_surface()
     diffs = {root: diff_manifests(before[root], after[root]) for root in before}
-    flat = [{"root": root, **diff} for root, root_diffs in diffs.items() for diff in root_diffs]
+    flat = [{"root": root, **_jsonable_diff(diff)} for root, root_diffs in diffs.items() for diff in root_diffs]
     payload = {
         "result": "ZERO_WRITE" if not flat else "WRITE_DIFF_DETECTED",
         "endpoint_count": len(hit),

@@ -22,6 +22,7 @@ from server.adapters.trellis_mem import TrellisMemService
 from server.adapters.claude_sessions import ClaudeSessionsAdapter
 from server.adapters.codex_events import CodexEventsAdapter
 from server.contracts import SourceResult
+from server.fleet import build_fleet
 from server.redact import redact_json
 from server.registry import SOURCE_DEFINITIONS, SOURCE_IDS, connected_adapters
 from server.scheduler import SourceScheduler
@@ -90,6 +91,12 @@ def approvals() -> JSONResponse:
         result = SourceResult(status="error", error_code="parse_error", reason=str(exc), partial=False, data={}).to_dict()
         return _json_response(result)
     return _json_response(payload)
+
+
+@app.get("/api/fleet")
+def fleet() -> JSONResponse:
+    source_cache = {source.id: scheduler.source(source.id) for source in SOURCE_DEFINITIONS}
+    return _json_response(build_fleet(source_cache))
 
 
 @app.get("/api/sources/{source_id}")

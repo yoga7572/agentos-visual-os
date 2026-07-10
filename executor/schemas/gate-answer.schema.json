@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentos.local/schemas/gate-answer.v1.json",
+  "title": "Plan-graph gate answer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gate_id", "decision", "rationale", "answered_by", "answered_at"],
+  "properties": {
+    "gate_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "decision": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 4000},
+    "answered_by": {"enum": ["user", "fable-on-behalf"]},
+    "answered_at": {"type": "string"}
+  }
+}

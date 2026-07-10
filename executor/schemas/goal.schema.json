@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentos.local/schemas/goal.v1.json",
+  "title": "AgentOS platform goal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "goal_id", "redacted_title", "raw_sha256", "state", "route", "risk", "runTag", "project_root", "created_by", "created_at", "updated_at", "revision"],
+  "properties": {
+    "schema_version": {"const": "agentos.goal.v1"},
+    "goal_id": {"type": "string", "pattern": "^[a-z0-9-]{8,64}$"},
+    "redacted_title": {"type": "string", "maxLength": 240},
+    "raw_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "state": {"enum": ["NEEDS_CLARIFICATION", "PENDING_APPROVAL", "DRAFT_FAILED", "APPROVED", "COMPILE_FAILED", "COMPILE_BLOCKED", "READY_TO_LAUNCH", "AWAITING_MANUAL_START", "RUNNING", "PAUSE_REQUESTED", "PAUSED_BY_USER", "STOP_REQUESTED", "PAUSED_AT_GATE", "PAUSED_QUOTA", "READY_TO_RESUME", "PROCESS_EXITED_UNVERIFIED", "CRASHED", "COMPLETED", "FILED", "ARCHIVED", "REJECTED", "FAILED"]},
+    "route": {"enum": ["direct", "plan-graph", "plan-graph-gated", "trellis-channel", "needs-clarification"]},
+    "risk": {"enum": ["none", "local-write", "irreversible", "m2-approval"]},
+    "runTag": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "project_root": {"type": "string"},
+    "created_by": {"enum": ["user", "fable-on-behalf"]},
+    "created_at": {"type": "string"},
+    "updated_at": {"type": "string"},
+    "revision": {"type": "integer", "minimum": 1},
+    "plan_version": {"type": "integer", "minimum": 0}
+  }
+}

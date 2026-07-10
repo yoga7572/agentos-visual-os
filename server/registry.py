@@ -5,11 +5,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from server.adapters.agentos_runs import AgentosRunsAdapter
+from server.adapters.cc_live import CCLiveAdapter
 from server.adapters.claude_sessions import ClaudeSessionsAdapter
 from server.adapters.codex_events import CodexEventsAdapter
+from server.adapters.fanout_live import FanoutLiveAdapter
 from server.adapters.hooks import HooksAdapter
 from server.adapters.mcp_config import McpConfigAdapter
+from server.adapters.proc_probe import ProcProbeAdapter
 from server.adapters.qmd_freshness import QmdFreshnessAdapter
+from server.adapters.sessions_status import SessionsStatusAdapter
 from server.adapters.skills import SkillsAdapter
 from server.adapters.tmux import TmuxAdapter
 from server.adapters.trellis_tasks import TrellisTasksAdapter
@@ -42,6 +46,10 @@ SOURCE_DEFINITIONS: list[SourceDefinition] = [
     SourceDefinition("mcp-config", "MCP 配置清单（声明态）", "mcp_config", McpConfigAdapter),
     SourceDefinition("hooks", "hooks", "hooks", HooksAdapter),
     SourceDefinition("codex-events", "codex 事件流", "codex_events", CodexEventsAdapter),
+    SourceDefinition("cc-live", "Claude Code 实况", "cc_live", CCLiveAdapter),
+    SourceDefinition("fanout-live", "fan-out 实况", "fanout_live", FanoutLiveAdapter),
+    SourceDefinition("proc-probe", "宿主进程探测", "proc_probe", ProcProbeAdapter),
+    SourceDefinition("sessions-status", "Claude sessions status", "sessions_status", SessionsStatusAdapter),
 ]
 
 

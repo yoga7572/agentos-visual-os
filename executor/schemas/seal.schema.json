@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentos.local/schemas/seal.v1.json",
+  "title": "AgentOS closeout pointers",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "sealed_at", "trellis_mem_key", "memory_md_path", "wiki_page_paths", "retro_summary", "automation"],
+  "properties": {
+    "schema_version": {"const": "agentos.seal.v1"},
+    "sealed_at": {"type": "string"},
+    "trellis_mem_key": {"type": ["string", "null"]},
+    "memory_md_path": {"type": ["string", "null"]},
+    "wiki_page_paths": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+    "retro_summary": {"type": "string", "maxLength": 2000},
+    "automation": {"const": "manual-pointers-only"}
+  }
+}

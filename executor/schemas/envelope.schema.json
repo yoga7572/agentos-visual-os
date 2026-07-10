@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentos.local/schemas/envelope.v1.json",
+  "title": "AgentOS deterministic mission envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["task_type", "risk", "route", "route_rule", "scale", "model_mix", "budget", "gate_suggestion", "template_kind", "template", "schema_version_hint", "open_questions", "candidates", "rationale"],
+  "properties": {
+    "task_type": {"enum": ["research", "implement", "review", "ops", "chat"]},
+    "risk": {"enum": ["none", "local-write", "irreversible", "m2-approval"]},
+    "route": {"enum": ["direct", "plan-graph", "plan-graph-gated", "trellis-channel", "needs-clarification"]},
+    "route_rule": {"type": "string"},
+    "scale": {"enum": ["single-step", "multi-step", "long-chain"]},
+    "model_mix": {"type": "object"},
+    "budget": {"type": "object"},
+    "gate_suggestion": {"type": ["object", "null"]},
+    "template_kind": {"type": ["string", "null"]},
+    "template": {"type": ["string", "null"]},
+    "schema_version_hint": {"enum": ["p0", "p0b"]},
+    "open_questions": {"type": "array", "items": {"type": "string"}},
+    "candidates": {"type": "array", "maxItems": 5, "items": {"type": "object"}},
+    "rationale": {"type": "string"}
+  }
+}

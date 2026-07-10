@@ -1,0 +1,82 @@
+{
+  "schema_version": "p0b",
+  "plan_id": "mission-ops-tpl",
+  "goal": "对 <TARGET> 执行受控 ops：只读盘点→runbook→preflight→人工闸→最小操作→事后验证→独立复核。",
+  "runTag": "TPL-ops",
+  "artifacts_dir": "/path/to/agentos-engine/mission-route/records",
+  "limits": {"max_nodes": 8, "concurrency": 1, "token_budget": null, "node_timeout_s": 600, "degradation": "fail_fast"},
+  "critic": {"enabled": true, "agent_type": "codex-runner"},
+  "nodes": [
+    {
+      "id": "inspect_target",
+      "deps": [],
+      "agent": {"type": "codex-runner", "model": "opus", "effort": "high"},
+        "brief": {"objective": "只读盘点 <TARGET> 的当前状态、作用域、依赖和风险。", "context": "ops 根节点，禁止先改后查。", "constraints": ["只读", "不得猜凭据或连接参数", "记录恢复锚点"], "success_criteria": "产物含当前状态、影响面、风险和恢复锚点。"},
+      "inputs": [],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/inspect_target.md", "format": "md"},
+      "verify": {"strategy": "只读现状证据", "means": {"evidence_check": "每个关键判断有命令或文件证据"}},
+      "status": "pending"
+    },
+    {
+      "id": "draft_runbook",
+      "deps": ["inspect_target"],
+      "agent": {"type": "codex-runner", "model": "opus"},
+        "brief": {"objective": "为 <TARGET> 写最小变更 runbook，包含前置条件、逐步命令、恢复办法和验证。", "context": "此节点只写方案，不进行任何更改。", "constraints": ["只读", "不可逆步骤必须单独标红", "缺凭据时明确 BLOCKED，不猜值"], "success_criteria": "runbook 能被人工逐步审阅，且每一步有恢复办法或不可恢复说明。"},
+      "inputs": ["/path/to/agentos-engine/mission-route/records/TPL-ops/inspect_target.md"],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/runbook.md", "format": "md"},
+      "verify": {"strategy": "runbook 自足", "means": {"evidence_check": "前置、变更、恢复、验证四段齐全"}},
+      "status": "pending"
+    },
+    {
+      "id": "preflight",
+      "deps": ["draft_runbook"],
+      "agent": {"type": "codex-runner", "model": "sonnet"},
+        "brief": {"objective": "只读核验 <TARGET> 的 preflight，确认作用域、依赖、备份/恢复锚点和凭据是否就绪。", "context": "人工闸前的最后检查。", "constraints": ["不得尝试 runbook 的变更步骤", "任何不确定项都标 BLOCKED"], "success_criteria": "明确 READY/BLOCKED；READY 时逐项给证据。"},
+      "inputs": ["/path/to/agentos-engine/mission-route/records/TPL-ops/runbook.md"],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/preflight.md", "format": "md"},
+      "verify": {"strategy": "preflight fail closed", "means": {"evidence_check": "缺凭据或回滚锚点时不得 READY"}},
+      "status": "pending"
+    },
+    {
+      "id": "apply_operation",
+      "deps": ["preflight"],
+      "agent": {"type": "codex-runner", "model": "opus", "effort": "high"},
+      "brief": {"objective": "仅在人工 gate 批准后，按 runbook 对 <TARGET> 执行最小操作并记录逐步结果。", "context": "ops 唯一写节点。", "constraints": ["先确认 gate answer 和 preflight=READY", "不得扩大 runbook 作用域", "不得 commit/push，除非 gate 问题明确包含且用户批准该动作", "遇到偏差立即停止并执行回滚"], "success_criteria": "每一步有真实返回和最终结果；失败时回滚证据完整。"},
+      "inputs": [
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/inspect_target.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/runbook.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/preflight.md"
+      ],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/operation_result.md", "format": "md"},
+      "verify": {"strategy": "变更与批准 runbook 一致", "means": {"evidence_check": "逐步结果与实际状态匹配"}},
+      "status": "pending"
+    },
+    {
+      "id": "verify_operation",
+      "deps": ["apply_operation"],
+      "agent": {"type": "codex-runner", "model": "sonnet"},
+        "brief": {"objective": "独立核验 <TARGET> 变更后的健康、目标达成和恢复状态。", "context": "只验不改。", "constraints": ["不得补做失败步骤", "明确 PASS/FAIL/RESTORED"], "success_criteria": "结果有真实健康检查和前后对比。"},
+      "inputs": ["/path/to/agentos-engine/mission-route/records/TPL-ops/operation_result.md"],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/verify_operation.md", "format": "md"},
+      "verify": {"strategy": "事后独立验证", "means": {"evidence_check": "至少一个真实健康检查和状态对比"}},
+      "status": "pending"
+    },
+    {
+      "id": "critic_review",
+      "deps": ["verify_operation"],
+      "agent": {"type": "codex-runner", "model": "opus"},
+        "brief": {"objective": "独立审查 <TARGET> 是否严格遵守人工批准范围、验证真实、无未披露副作用。", "context": "链末 Critic。", "constraints": ["只审不改", "首个 Markdown verdict 必须 PASS 或 FAIL", "越界、未恢复、无证据均 FAIL"], "success_criteria": "明确 PASS/FAIL 并引用 inspect/runbook/preflight/result/verify。"},
+      "inputs": [
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/inspect_target.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/runbook.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/preflight.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/operation_result.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-ops/verify_operation.md"
+      ],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-ops/critic_review.md", "format": "md"},
+      "verify": {"strategy": "独立范围与结果审计", "means": {"evidence_check": "PASS/FAIL 与全链证据一致"}},
+      "is_critic": true,
+      "status": "pending"
+    }
+  ]
+}

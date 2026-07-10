@@ -1,0 +1,108 @@
+{
+  "schema_version": "p0",
+  "plan_id": "mission-loop-tpl",
+  "goal": "对 <FEATURE> 做有界长跑：先锁定退出契约，再执行有限轮迭代，随后验证收敛并独立复核。",
+  "runTag": "TPL-loop",
+  "artifacts_dir": "/path/to/agentos-engine/mission-route/records",
+  "limits": {
+    "max_nodes": 8,
+    "concurrency": 1,
+    "token_budget": null,
+    "node_timeout_s": 1200,
+    "degradation": "fail_fast"
+  },
+  "critic": {"enabled": true, "agent_type": "codex-runner"},
+  "nodes": [
+    {
+      "id": "define_exit_contract",
+      "deps": [],
+      "agent": {"type": "codex-runner", "model": "opus", "effort": "high"},
+      "brief": {
+        "objective": "为 <FEATURE> 写出可机械判断的有界长跑退出契约。",
+        "context": "长跑第一层。没有退出条件和预算就不得进入执行。",
+        "constraints": [
+          "max_iterations 必须在 1-5；max_wall_time_minutes 必须在 1-20",
+          "每个 exit_condition 和 stop_condition 必须可观察，禁止使用‘足够好’等主观措辞",
+          "本节点只读，不修改源码"
+        ],
+        "success_criteria": "输出合法 JSON，包含目标、轮数/时间硬预算、退出条件和止损条件。"
+      },
+      "inputs": [],
+      "outputs": {
+        "artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-loop/exit_contract.json",
+        "format": "json",
+        "schema": {
+          "type": "object",
+          "required": ["objective", "max_iterations", "max_wall_time_minutes", "exit_conditions", "stop_conditions"],
+          "properties": {
+            "objective": {"type": "string", "minLength": 8},
+            "max_iterations": {"type": "integer", "minimum": 1, "maximum": 5},
+            "max_wall_time_minutes": {"type": "integer", "minimum": 1, "maximum": 20},
+            "exit_conditions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 4}},
+            "stop_conditions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 4}}
+          }
+        }
+      },
+      "verify": {"strategy": "退出契约合法且有限", "means": {"evidence_check": "检查轮数、墙钟和条件均可机械观察"}},
+      "status": "pending"
+    },
+    {
+      "id": "execute_bounded_loop",
+      "deps": ["define_exit_contract"],
+      "agent": {"type": "codex-runner", "model": "opus", "effort": "high"},
+      "brief": {
+        "objective": "按 exit_contract 对 <FEATURE> 执行有限轮迭代，并记录每轮动作、证据、是否满足退出/止损条件。",
+        "context": "这是有界执行节点，不是无限自循环。平台 node timeout 是第二道硬上限。",
+        "constraints": [
+          "先读 exit_contract.json；最多 5 轮且不得超过契约墙钟",
+          "每轮只做达成目标所需的最小改动并立即验证",
+          "命中任一 stop_condition 必须停止，禁止为追求绿灯扩大改动面",
+          "不 commit、不 push、不 deploy、不改全局配置"
+        ],
+        "success_criteria": "产物逐轮列出动作、验证证据和退出原因；不能只写最终摘要。"
+      },
+      "inputs": ["/path/to/agentos-engine/mission-route/records/TPL-loop/exit_contract.json"],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-loop/loop_journal.md", "format": "md"},
+      "verify": {"strategy": "循环有界且每轮有证据", "means": {"evidence_check": "轮数未超契约，结论能回溯到真实检查"}},
+      "status": "pending"
+    },
+    {
+      "id": "verify_exit",
+      "deps": ["execute_bounded_loop"],
+      "agent": {"type": "codex-runner", "model": "sonnet"},
+      "brief": {
+        "objective": "独立复跑关键检查，判断 <FEATURE> 是达到退出条件、触发止损，还是预算耗尽。",
+        "context": "消费退出契约和逐轮 journal；只验不改。",
+        "constraints": ["不得修改源码", "明确给 EXIT_MET / STOPPED / BUDGET_EXHAUSTED 三选一", "引用真实命令或文件证据"],
+        "success_criteria": "给出单一终态和对应证据，禁止把未收敛写成成功。"
+      },
+      "inputs": [
+        "/path/to/agentos-engine/mission-route/records/TPL-loop/exit_contract.json",
+        "/path/to/agentos-engine/mission-route/records/TPL-loop/loop_journal.md"
+      ],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-loop/exit_verification.md", "format": "md"},
+      "verify": {"strategy": "终态与证据一致", "means": {"evidence_check": "复跑至少一个关键验证"}},
+      "status": "pending"
+    },
+    {
+      "id": "critic_review",
+      "deps": ["verify_exit"],
+      "agent": {"type": "codex-runner", "model": "opus"},
+      "brief": {
+        "objective": "独立审查长跑是否遵守退出契约、预算和止损，并判断目标是否真实达成。",
+        "context": "链末 Critic。",
+        "constraints": ["只审不改", "首个 Markdown verdict 必须是 PASS 或 FAIL", "预算越界、证据缺失或目标未达成必须 FAIL"],
+        "success_criteria": "明确 PASS/FAIL，并逐条引用 exit_contract、journal 和 exit_verification。"
+      },
+      "inputs": [
+        "/path/to/agentos-engine/mission-route/records/TPL-loop/exit_contract.json",
+        "/path/to/agentos-engine/mission-route/records/TPL-loop/loop_journal.md",
+        "/path/to/agentos-engine/mission-route/records/TPL-loop/exit_verification.md"
+      ],
+      "outputs": {"artifact_path": "/path/to/agentos-engine/mission-route/records/TPL-loop/critic_review.md", "format": "md"},
+      "verify": {"strategy": "Critic 明确裁决", "means": {"evidence_check": "PASS/FAIL 与三份上游证据一致"}},
+      "is_critic": true,
+      "status": "pending"
+    }
+  ]
+}

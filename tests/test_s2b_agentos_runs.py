@@ -189,6 +189,7 @@ def test_legacy_status_json_is_marked_legacy(tmp_path):
             "node_status": {"done": 1, "failed": 1, "running": 0, "pending": 0},
             "pending_gates_count": 0,
             "pending_gates": [],
+            "gate_items": [],
             "next_action": {"kind": None, "reason": "legacy _status.json only"},
             "updated_at": result.data["items"][0]["updated_at"],
             "heartbeat_at": None,
@@ -216,6 +217,73 @@ def test_gate_audit_json_is_summarized(tmp_path):
     assert item["pending_gates_count"] == 1
     assert item["pending_gates"] == ["approve"]
     assert item["gates"] == {"total": 3, "suppressed": 1, "selected_rules": ["R3", "R4"]}
+
+
+def test_gate_question_projection_is_allowlisted_and_bounded(tmp_path):
+    run_root = _ledger(tmp_path, "question", pending_gates=["approve"], pause_kind="gate", state="paused")
+    gates = run_root / "_gates"
+    gates.mkdir()
+    (gates / "approve.question.json").write_text(
+        json.dumps(
+            {
+                "gate_id": "approve",
+                "gate_type": "irreversible",
+                "question": "Deploy now?",
+                "context_summary": "Evidence only",
+                "options": [{"id": "yes", "label": "Continue", "note": "Reviewed"}],
+                "answer_expected_path": "/must/not/project",
+                "secret": "must not leak",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = _collect(tmp_path)
+
+    item = result.data["items"][0]
+    assert item["gate_items"] == [
+        {
+            "gate_id": "approve",
+            "status": "waiting",
+            "gate_type": "irreversible",
+            "question": "Deploy now?",
+            "context_summary": "Evidence only",
+            "options": [{"id": "yes", "label": "Continue", "note": "Reviewed"}],
+        }
+    ]
+    assert "answer_expected_path" not in json.dumps(item)
+    assert "secret" not in json.dumps(item)
+
+
+def test_gate_question_symlink_escape_is_rejected(tmp_path):
+    run_root = _ledger(tmp_path, "escape", pending_gates=["approve"], pause_kind="gate", state="paused")
+    gates = run_root / "_gates"
+    gates.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"gate_id": "approve"}), encoding="utf-8")
+    (gates / "approve.question.json").symlink_to(outside)
+
+    result = _collect(tmp_path)
+
+    assert result.status == "degraded"
+    assert result.data["items"][0]["gate_items"] == []
+    assert any(error["error_code"] == "permission_denied" for error in result.data["errors"])
+
+
+def test_platform_goal_state_disambiguates_compile_only_ledger(tmp_path):
+    run_root = _ledger(tmp_path, "compiled")
+    goal_dir = run_root.parent.parent
+    (goal_dir / "goal.json").write_text(
+        json.dumps({"schema_version": "agentos.goal.v1", "state": "READY_TO_LAUNCH"}),
+        encoding="utf-8",
+    )
+
+    result = _collect(tmp_path)
+
+    item = result.data["items"][0]
+    assert item["platform_state"] == "READY_TO_LAUNCH"
+    assert item["state"] == "ready_to_launch"
+    assert item["panel_health"] == "ok"
 
 
 def test_scan_file_limit_marks_partial_and_degraded(tmp_path):

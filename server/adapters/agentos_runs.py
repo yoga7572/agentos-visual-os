@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 from collections import Counter
@@ -11,6 +12,7 @@ from typing import Any
 from server.contracts import SourceResult
 
 DEFAULT_AGENTOS_ROOTS = [Path.home() / "agentos-engine"]
+LOCAL_PLATFORM_ROOT = Path(__file__).resolve().parents[2] / "var" / "platform"
 DEFAULT_SCAN_FILE_LIMIT = 5000
 DEFAULT_SCAN_SECONDS = 1.0
 INDEX_MAX_DEPTH = 4
@@ -64,12 +66,32 @@ KEY_FIELDS = {
     "next_action",
 }
 NODE_SUMMARY_KEYS = ("done", "failed", "running", "pending")
+GATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_GATE_FILE_BYTES = 128 * 1024
+MAX_GATE_OPTIONS = 20
+PLATFORM_NON_RUNNING_STATES = {
+    "NEEDS_CLARIFICATION",
+    "PENDING_APPROVAL",
+    "APPROVED",
+    "COMPILE_FAILED",
+    "COMPILE_BLOCKED",
+    "READY_TO_LAUNCH",
+    "READY_TO_RESUME",
+    "AWAITING_MANUAL_START",
+    "PROCESS_EXITED_UNVERIFIED",
+    "REJECTED",
+    "FILED",
+    "ARCHIVED",
+}
 
 
 def _roots_from_env() -> list[Path]:
     raw = os.environ.get("AGENTOS_RUNS_ROOTS")
     if not raw:
-        return DEFAULT_AGENTOS_ROOTS
+        roots = list(DEFAULT_AGENTOS_ROOTS)
+        if LOCAL_PLATFORM_ROOT.is_dir():
+            roots.append(LOCAL_PLATFORM_ROOT)
+        return roots
     return [Path(part).expanduser() for part in raw.split(os.pathsep) if part.strip()]
 
 
@@ -127,6 +149,87 @@ def _pending_gate_names(pending_gates: Any) -> list[str]:
     if not isinstance(pending_gates, list):
         return []
     return [str(item) for item in pending_gates if item is not None]
+
+
+def _bounded_text(value: Any, limit: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text[:limit] if text else None
+
+
+def _project_gate_options(value: Any) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+    options: list[dict[str, str]] = []
+    for raw in value[:MAX_GATE_OPTIONS]:
+        if not isinstance(raw, dict):
+            continue
+        option_id = _bounded_text(raw.get("id"), 120)
+        label = _bounded_text(raw.get("label"), 240)
+        if option_id is None or label is None:
+            continue
+        item = {"id": option_id, "label": label}
+        note = _bounded_text(raw.get("note"), 500)
+        if note is not None:
+            item["note"] = note
+        options.append(item)
+    return options
+
+
+def _gate_items(run_root: Path, pending_gate_names: list[str], errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project only the fields needed by the approval UI from gate questions."""
+    resolved_root = _resolved(run_root)
+    items: list[dict[str, Any]] = []
+    for gate_id in pending_gate_names:
+        if not GATE_ID_RE.fullmatch(gate_id):
+            errors.append({"error_code": "parse_error", "reason": f"invalid pending gate id: {gate_id[:80]}"})
+            continue
+        question_path = run_root / "_gates" / f"{gate_id}.question.json"
+        try:
+            resolved_question = question_path.resolve(strict=True)
+            if not resolved_question.is_relative_to(resolved_root):
+                raise PermissionError("gate question escaped runRoot")
+            if resolved_question.stat().st_size > MAX_GATE_FILE_BYTES:
+                raise ValueError("gate question exceeds size limit")
+            loaded = _read_json(resolved_question)
+        except FileNotFoundError:
+            # A durable checkpoint can become visible just before question.json.
+            items.append({"gate_id": gate_id, "status": "question_pending", "options": []})
+            continue
+        except PermissionError as exc:
+            errors.append({"error_code": "permission_denied", "path": str(question_path), "reason": str(exc)})
+            continue
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            errors.append({"error_code": "parse_error", "path": str(question_path), "reason": f"gate question parse failed: {exc.__class__.__name__}"})
+            continue
+        if not isinstance(loaded, dict) or loaded.get("gate_id") != gate_id:
+            errors.append({"error_code": "schema_drift", "path": str(question_path), "reason": "gate question gate_id mismatch"})
+            continue
+        items.append(
+            {
+                "gate_id": gate_id,
+                "status": "waiting",
+                "gate_type": _bounded_text(loaded.get("gate_type"), 80),
+                "question": _bounded_text(loaded.get("question"), 1000),
+                "context_summary": _bounded_text(loaded.get("context_summary"), 1600),
+                "options": _project_gate_options(loaded.get("options")),
+            }
+        )
+    return items
+
+
+def _platform_goal_state(run_root: Path) -> str | None:
+    """Read the adjacent platform state that disambiguates compile from execute."""
+    try:
+        goal_path = run_root.parent.parent / "goal.json"
+        loaded = _read_json(goal_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict) or loaded.get("schema_version") != "agentos.goal.v1":
+        return None
+    state = loaded.get("state")
+    return state if isinstance(state, str) and len(state) <= 80 else None
 
 
 def _pid_alive(pid: Any) -> bool | None:
@@ -265,6 +368,7 @@ def _project_durable(ledger: dict[str, Any], durable_path: Path, now_ms: float, 
         "node_status": _node_summary(ledger.get("node_status")),
         "pending_gates_count": len(pending_gate_names),
         "pending_gates": pending_gate_names,
+        "gate_items": _gate_items(Path(run_root_text), pending_gate_names, errors),
         "next_action": {
             "kind": next_action.get("kind"),
             "reason": next_action.get("reason"),
@@ -279,6 +383,12 @@ def _project_durable(ledger: dict[str, Any], durable_path: Path, now_ms: float, 
     last_error = _json_preview(ledger.get("last_error"), 200)
     if last_error:
         item["last_error"] = last_error
+    platform_state = _platform_goal_state(Path(run_root_text))
+    if platform_state is not None:
+        item["platform_state"] = platform_state
+        if platform_state in PLATFORM_NON_RUNNING_STATES:
+            item["state"] = platform_state.lower()
+            item["panel_health"] = "ok"
     return item
 
 
@@ -297,6 +407,7 @@ def _project_legacy(status_path: Path) -> dict[str, Any]:
         "node_status": _node_summary(node_status),
         "pending_gates_count": 0,
         "pending_gates": [],
+        "gate_items": [],
         "next_action": {"kind": None, "reason": "legacy _status.json only"},
         "updated_at": _iso_from_mtime(status_path),
         "heartbeat_at": None,

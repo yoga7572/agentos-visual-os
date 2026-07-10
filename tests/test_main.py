@@ -4,8 +4,18 @@ from httpx import ASGITransport, AsyncClient
 from server import main
 from server.contracts import SourceResult
 from server.main import MAX_LIMIT, app
-from server.registry import SourceDefinition
+from server.registry import SOURCE_DEFINITIONS, SourceDefinition
 from server.scheduler import SourceScheduler
+
+
+def test_read_bff_has_no_mutating_http_routes():
+    mutating = []
+    for route in app.routes:
+        methods = set(getattr(route, "methods", set()) or set())
+        if methods & {"POST", "PUT", "PATCH", "DELETE"}:
+            mutating.append((getattr(route, "path", ""), sorted(methods)))
+
+    assert mutating == []
 
 
 def test_overview_summary_is_computed_from_cached_source_statuses():
@@ -36,13 +46,13 @@ def test_overview_summary_counts_error_with_partial_as_error_not_degraded():
 
 
 @pytest.mark.anyio
-async def test_overview_returns_ten_empty_source_results():
+async def test_overview_returns_registered_empty_source_results():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/overview")
     assert response.status_code == 200
     payload = response.json()
-    assert len(payload["sources"]) == 10
-    assert payload["summary"] == {"ok_count": 0, "degraded_count": 0, "error_count": 0, "empty_count": 10}
+    assert len(payload["sources"]) == len(SOURCE_DEFINITIONS)
+    assert payload["summary"] == {"ok_count": 0, "degraded_count": 0, "error_count": 0, "empty_count": len(SOURCE_DEFINITIONS)}
     assert {item["status"] for item in payload["sources"]} == {"empty"}
     assert {item["error_code"] for item in payload["sources"]} == {"none"}
 
