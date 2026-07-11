@@ -43,7 +43,7 @@ PREFIX_TRIPWIRE_PATTERNS: list[re.Pattern[str]] = [
     ]
 ]
 KEY_VALUE_RE = re.compile(
-    r"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|cookie|password|passwd|pwd|session|authorization)[A-Za-z0-9_.-]*\s*=\s*)(?!\[REDACTED:)[^\s&;,'\"]+"
+    r"(?i)\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|cookie|password|passwd|pwd|session|authorization|dsn|database[_-]?url|db[_-]?url)[A-Za-z0-9_.-]*\s*(?:=|:)\s*)(?!\[REDACTED:)[^\s&;,'\"]+"
 )
 QUERY_SECRET_KEYS = re.compile(r"(?i)(token|cookie|secret|password|passwd|pwd|key|session|authorization)")
 URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s<>\"']+", re.IGNORECASE)

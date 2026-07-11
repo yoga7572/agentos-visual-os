@@ -191,6 +191,32 @@ def test_dispatch_request_defaults_to_codex():
     assert DispatchRequest().channel == "codex"
 
 
+def test_provider_environments_drop_ambient_credentials_but_keep_reclaude_ca(tmp_path, monkeypatch):
+    service, _project, _fake = _service(tmp_path)
+    monkeypatch.setenv("PARENT_DATABASE_URL", "postgresql://prod:secret@example.test/db")
+    monkeypatch.setenv("THIRD_PARTY_API_TOKEN", "fake-secret")
+    monkeypatch.setenv("AGENTOS_PROFILE_INTEGRITY_STATE", "/tmp/forbidden")
+    monkeypatch.setenv("NODE_OPTIONS", "--require=/tmp/forbidden.js")
+
+    codex_env = service.codex_jobs._codex_env()
+    claude_env = service.codex_jobs._claude_env()
+
+    for key in ["PARENT_DATABASE_URL", "THIRD_PARTY_API_TOKEN", "AGENTOS_PROFILE_INTEGRITY_STATE", "NODE_OPTIONS"]:
+        assert key not in codex_env
+        assert key not in claude_env
+    assert "PATH" in codex_env
+
+    reclaude_config = ExecutorConfig(
+        data_root=tmp_path / "reclaude-platform",
+        agentos_root=ENGINE_ROOT,
+        allowed_project_roots=(tmp_path,),
+        claude_bin=str(tmp_path / "reclaude"),
+        reclaude_ca_path=tmp_path / "ca.pem",
+    )
+    reclaude_service = ExecutorService(reclaude_config)
+    assert reclaude_service.codex_jobs._claude_env()["NODE_EXTRA_CA_CERTS"] == str(tmp_path / "ca.pem")
+
+
 @pytest.mark.parametrize("decision", ["reject", "redirect", "stop", "later", ""])
 def test_gate_decision_defaults_to_fail_closed(decision):
     assert gate_decision_approved(decision) is False

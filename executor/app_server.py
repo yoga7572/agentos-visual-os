@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from executor.process_env import isolated_process_env
+
 
 ApprovalHandler = Callable[[str, dict[str, Any]], str]
 EventHandler = Callable[[dict[str, Any]], None]
@@ -35,12 +37,22 @@ class AppServerResult:
 class CodexAppServer:
     """Small v2 JSON-RPC client; app-server owns the interactive approval seam."""
 
-    def __init__(self, codex_bin: str, *, project_root: Path, run_root: Path, sandbox: str, model: str | None = None) -> None:
+    def __init__(
+        self,
+        codex_bin: str,
+        *,
+        project_root: Path,
+        run_root: Path,
+        sandbox: str,
+        model: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> None:
         self.codex_bin = codex_bin
         self.project_root = project_root
         self.run_root = run_root
         self.sandbox = sandbox
         self.model = model
+        self.environment = dict(environment) if environment is not None else isolated_process_env()
 
     @staticmethod
     def _send(process: subprocess.Popen[str], value: dict[str, Any]) -> None:
@@ -62,6 +74,7 @@ class CodexAppServer:
         process = subprocess.Popen(
             [self.codex_bin, "app-server", "--stdio"],
             cwd=self.project_root,
+            env=self.environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

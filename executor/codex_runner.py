@@ -22,6 +22,7 @@ from executor.config import ExecutorConfig
 from executor.dispatcher import BindingRegistry, event_envelope
 from executor.document_archive import render_document_archive_report, run_document_archive_move
 from executor.io import append_ndjson, atomic_write_bytes, atomic_write_json, locked, read_json, sha256_file, utc_now
+from executor.process_env import isolated_process_env
 from executor.reaper import process_birth_marker, process_identity
 from server.redact import redact_json, redact_string
 
@@ -425,6 +426,7 @@ class CodexJobManager:
             try:
                 completed = subprocess.run(
                     [binary, "login", "status"],
+                    env=self._codex_env(),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -448,10 +450,14 @@ class CodexJobManager:
         return Path(self.config.claude_bin).name == "reclaude"
 
     def _claude_env(self) -> dict[str, str]:
-        environment = dict(os.environ)
+        extra = {}
         if self._uses_reclaude():
-            environment["NODE_EXTRA_CA_CERTS"] = str(self.config.reclaude_ca_path)
-        return environment
+            extra["NODE_EXTRA_CA_CERTS"] = str(self.config.reclaude_ca_path)
+        return isolated_process_env(extra=extra)
+
+    @staticmethod
+    def _codex_env() -> dict[str, str]:
+        return isolated_process_env()
 
     def _reclaude_runtime_status(self) -> dict[str, Any]:
         ca_path = self.config.reclaude_ca_path
@@ -1054,6 +1060,7 @@ class CodexJobManager:
             process = subprocess.Popen(
                 argv,
                 cwd=project_root,
+                env=self._codex_env(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1226,6 +1233,7 @@ class CodexJobManager:
             # 0.144 advertises gpt-5.6-sol as default even when that model is
             # unavailable to the active account; use the known portable lane.
             model=preferred_model,
+            environment=self._codex_env(),
         )
 
         def project_event(raw: dict[str, Any]) -> None:
@@ -1288,6 +1296,7 @@ class CodexJobManager:
                     run_root=run_root,
                     sandbox=sandbox,
                     model="gpt-5.4-mini",
+                    environment=self._codex_env(),
                 )
                 result = app.run_turn(
                     prompt,

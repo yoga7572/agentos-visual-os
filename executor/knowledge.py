@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from executor.io import atomic_write_bytes, locked, utc_now
+from executor.process_env import isolated_process_env
 from server.redact import redact_string
 
 
@@ -275,10 +276,12 @@ class ProjectDocumentIndex:
         return status
 
     def _environment(self, workspace: Path) -> dict[str, str]:
-        env = os.environ.copy()
-        env["INDEX_PATH"] = str(workspace / "index.sqlite")
-        env["QMD_CONFIG_DIR"] = str(workspace / "config")
-        return env
+        return isolated_process_env(
+            extra={
+                "INDEX_PATH": str(workspace / "index.sqlite"),
+                "QMD_CONFIG_DIR": str(workspace / "config"),
+            }
+        )
 
     @staticmethod
     def _remove_generated_tree(path: Path, workspace: Path) -> None:
@@ -302,6 +305,9 @@ class ProjectDocumentIndex:
         byte_limit = max(PROJECT_DOCUMENT_MAX_BYTES, int(self.config.document_index_max_bytes))
         entries: dict[str, str] = {}
         total_bytes = 0
+        projected_bytes = 0
+        redacted_documents = 0
+        redaction_markers = 0
         truncated = False
         for source in root.rglob("*.md"):
             if self._stop.is_set():
@@ -328,13 +334,24 @@ class ProjectDocumentIndex:
                 if len(content) > PROJECT_DOCUMENT_MAX_BYTES or total_bytes + len(content) > byte_limit:
                     truncated = True
                     break
+                try:
+                    source_text = content.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                projected_text = redact_string(source_text)
+                projected = projected_text.encode("utf-8")
+                marker_count = projected_text.count("[REDACTED:")
+                if marker_count:
+                    redacted_documents += 1
+                    redaction_markers += marker_count
                 key = hashlib.sha256(str(relative).encode("utf-8")).hexdigest()[:24]
                 generated = Path("documents") / key / "document.md"
                 target = building / generated
                 target.parent.mkdir(parents=True, exist_ok=False, mode=0o700)
-                atomic_write_bytes(target, content)
+                atomic_write_bytes(target, projected)
                 entries[generated.as_posix()] = relative.as_posix()
                 total_bytes += len(content)
+                projected_bytes += len(projected)
             except (OSError, ValueError):
                 continue
         manifest = {
@@ -342,6 +359,9 @@ class ProjectDocumentIndex:
             "project_root": str(root),
             "documents": len(entries),
             "source_bytes": total_bytes,
+            "projected_bytes": projected_bytes,
+            "redacted_documents": redacted_documents,
+            "redaction_markers": redaction_markers,
             "truncated": truncated,
             "entries": entries,
         }

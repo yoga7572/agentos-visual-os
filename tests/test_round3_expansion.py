@@ -338,7 +338,13 @@ def test_project_qmd_index_is_explicit_isolated_argv_only_and_vector_backed(tmp_
     docs.mkdir(parents=True)
     inside = docs / "billing.md"
     outside = tmp_path / "outside.md"
-    inside.write_text("# Billing\nCredit ledger is the source of truth.\n", encoding="utf-8")
+    inside.write_text(
+        "# Billing\nCredit ledger is the source of truth.\n"
+        "DATABASE_URL=postgresql://prod_user:fake-prod-pass@db.example.test/app\n"
+        "api_token: ghp_" + "a" * 36 + "\n"
+        "-----BEGIN PRIVATE KEY-----\n" + "A" * 64 + "\n-----END PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
     hidden = project / ".reverse" / "decision.md"
     generated = project / "var" / "runtime" / "generated.md"
     hidden.parent.mkdir()
@@ -352,8 +358,9 @@ def test_project_qmd_index_is_explicit_isolated_argv_only_and_vector_backed(tmp_
         "#!/usr/bin/env python3\n"
         "import json,os,sys\n"
         "from pathlib import Path\n"
-        "entry={'argv':sys.argv[1:],'index':os.environ.get('INDEX_PATH'),'config':os.environ.get('QMD_CONFIG_DIR'),'cwd':os.getcwd()}\n"
-        "with open(os.environ['FAKE_QMD_LOG'],'a',encoding='utf-8') as handle: handle.write(json.dumps(entry)+'\\n')\n"
+        "root=Path(__file__).parent\n"
+        "entry={'argv':sys.argv[1:],'index':os.environ.get('INDEX_PATH'),'config':os.environ.get('QMD_CONFIG_DIR'),'cwd':os.getcwd(),'ambient_secret':os.environ.get('PARENT_DB_PASSWORD')}\n"
+        "with (root/'qmd-calls.ndjson').open('a',encoding='utf-8') as handle: handle.write(json.dumps(entry)+'\\n')\n"
         "index=Path(os.environ['INDEX_PATH']); config=Path(os.environ['QMD_CONFIG_DIR'])\n"
         "if sys.argv[1:3] == ['collection','add']:\n"
         " config.mkdir(parents=True,exist_ok=True); (config/'index.yml').write_text('collections: {}\\n'); index.write_text('db')\n"
@@ -363,12 +370,11 @@ def test_project_qmd_index_is_explicit_isolated_argv_only_and_vector_backed(tmp_
         " projection=config.parent/'projection'; manifest=json.loads((projection/'manifest.json').read_text())\n"
         " generated=next(key for key,value in manifest['entries'].items() if value == 'docs/billing.md'); projected=projection/generated\n"
         " print(json.dumps([{'score':.91,'file':str(projected),'line':2,'title':'Billing SSOT','snippet':'credit ledger'},"
-        " {'score':1,'file':os.environ['FAKE_QMD_OUTSIDE'],'line':1,'title':'Outside','snippet':'drop me'}]))\n",
+        " {'score':1,'file':str(root/'outside.md'),'line':1,'title':'Outside','snippet':'drop me'}]))\n",
         encoding="utf-8",
     )
     fake_qmd.chmod(0o700)
-    monkeypatch.setenv("FAKE_QMD_LOG", str(log_path))
-    monkeypatch.setenv("FAKE_QMD_OUTSIDE", str(outside))
+    monkeypatch.setenv("PARENT_DB_PASSWORD", "fake-parent-secret")
     service = ExecutorService(_config(tmp_path, qmd_bin=str(fake_qmd), document_index_timeout_s=5))
     before = {str(path.relative_to(project)): path.read_bytes() for path in project.rglob("*") if path.is_file()}
 
@@ -387,6 +393,13 @@ def test_project_qmd_index_is_explicit_isolated_argv_only_and_vector_backed(tmp_
     assert status["documents"] == 2
     projection_manifest = json.loads((Path(status["writes"]) / "projection" / "manifest.json").read_text(encoding="utf-8"))
     assert set(projection_manifest["entries"].values()) == {"docs/billing.md", ".reverse/decision.md"}
+    assert projection_manifest["redacted_documents"] == 1
+    assert projection_manifest["redaction_markers"] >= 3
+    generated = next(key for key, value in projection_manifest["entries"].items() if value == "docs/billing.md")
+    projected = (Path(status["writes"]) / "projection" / generated).read_text(encoding="utf-8")
+    for secret in ["fake-prod-pass", "ghp_", "BEGIN PRIVATE KEY", "A" * 64]:
+        assert secret not in projected
+    assert "[REDACTED:" in projected
     result = service.documents.search(project, "credit ledger", limit=40)
     assert result["mode"] == "qmd-project-vector"
     assert result["results"] == [
@@ -401,6 +414,7 @@ def test_project_qmd_index_is_explicit_isolated_argv_only_and_vector_backed(tmp_
     for call in calls:
         assert Path(call["index"]).is_relative_to(service.config.data_root / "qmd-projects")
         assert Path(call["config"]).is_relative_to(service.config.data_root / "qmd-projects")
+        assert call["ambient_secret"] is None
     assert {str(path.relative_to(project)): path.read_bytes() for path in project.rglob("*") if path.is_file()} == before
     assert not (tmp_path / "owned").exists()
 
