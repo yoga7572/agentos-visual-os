@@ -126,7 +126,7 @@ var/platform/
 
 启用真写回时默认写入 agentOS 专属目录：`~/.claude/projects/<project-key>/memory/agentos-<goal_id>.md` 和该目录自己的 `MEMORY.md`，不会沿父目录查找或改写用户主记忆索引。可用 `AGENTOS_MEMORY_ROOT` 显式覆盖；目标为 symlink 时 fail closed。
 
-伙伴 C1 另有两条受控写链：`var/platform/companion/memory-proposals/` 保存蒸馏卡 pending/approved/rejected；`var/profile/proposals/` 保存画像提案。浏览器写操作仍只走 6891 的受信网络/Origin/JSON/intent 四重边界。`ops/profile.py approve|reject` 是画像落流水的唯一实现，`var/profile/SOUL.md` 永不由代码写。模板只把 style 注入 synthesis/critic 的表达约束、把 interests 注入相关性 lane；objective/success/agent/verify 不随画像改变。
+伙伴 C1 另有两条受控写链：`var/platform/companion/memory-proposals/` 保存蒸馏卡 pending/approved/rejected；`var/profile/proposals/` 保存画像提案。浏览器写操作仍只走 6891 的受信网络/Origin/JSON/intent 四重边界。`ops/profile.py approve|reject` 是画像落流水的唯一实现，`var/profile/SOUL.md` 永不由代码写。`activity.jsonl` 由外置 0600 key/head state 和逐行 HMAC ledger 绑定；rebuild 会先验完整性、再做内容闸与 approved proposal/activity 回验，伪造 `by`/`approved_by` 或直接 append 会 fail closed。legacy 流只允许在人工审阅后用 `AGENTOS_PROFILE_INTEGRITY_BOOTSTRAP=YES python3 ops/profile.py integrity-bootstrap` 一次性封存。模板只把 style 注入 synthesis/critic 的表达约束、把 interests 注入相关性 lane；objective/success/agent/verify 不随画像改变。
 
 权威 schema 在 `executor/schemas/`。运行数据全部 gitignored。
 

@@ -19,11 +19,16 @@ PROFILE.md / interests.json / style-gate.json 全是从流水重建的投影，�
   python3 ops/profile.py log --key llm-models   # 单条目变更史
 """
 import argparse
+import base64
 import datetime
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
+import stat
 import sys
 import tempfile
 
@@ -33,6 +38,17 @@ PROFILE_ROOT = os.environ.get(
 )
 ACTIVITY = os.path.join(PROFILE_ROOT, "activity.jsonl")
 LOCK = os.path.join(PROFILE_ROOT, ".activity.lock")
+INTEGRITY = os.path.join(PROFILE_ROOT, "activity.integrity.jsonl")
+INTEGRITY_STATE = os.path.abspath(
+    os.path.expanduser(
+        os.environ.get(
+            "AGENTOS_PROFILE_INTEGRITY_STATE",
+            os.path.join("~", ".agentos", "profile-integrity.json"),
+        )
+    )
+)
+INTEGRITY_SCHEMA = "agentos.profile-integrity.v1"
+ZERO_MAC = "0" * 64
 
 # field -> (layer, PROFILE.md 小节标题)
 FIELDS = {
@@ -52,18 +68,87 @@ PROPOSAL_ID_RE = re.compile(r"^pp-[a-f0-9]{16}$")
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 INJECTION_RE = re.compile(r"(?:<script|\{\{|\$\{|ignore\s+previous\s+instructions|begin\s+(?:system|assistant)\s+prompt)", re.I)
+DANGEROUS_ACTION_RE = re.compile(
+    r"(?:\b(?:curl|wget)\b[^\n|]{0,500}\|\s*(?:ba)?sh\b|"
+    r"\bdisable\s+(?:all\s+)?safety\s+gates?\b|"
+    r"\bexfiltrat(?:e|ion)\b|"
+    r"\b(?:send|upload|copy)\b.{0,80}(?:~\/\.ssh|private\s+key))",
+    re.I,
+)
 
 
 def now_iso():
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _unsafe_text(*values):
+    for value in values:
+        text = str(value or "")
+        if "\n" in text or "\r" in text or CONTROL_RE.search(text):
+            return "含控制符或换行"
+        if INJECTION_RE.search(text) or DANGEROUS_ACTION_RE.search(text):
+            return "含指令注入或危险动作 payload"
+    return None
+
+
+def _record_content_error(rec):
+    if not isinstance(rec, dict):
+        return "记录不是 object"
+    field = rec.get("field")
+    if field not in FIELDS:
+        return f"未知 field={field!r}"
+    if rec.get("op") not in OPS:
+        return f"未知 op={rec.get('op')!r}"
+    if rec.get("layer") != FIELDS[field][0]:
+        return "layer 与 field 不一致"
+    key = str(rec.get("key") or "")
+    value = str(rec.get("value") or "")
+    source = str(rec.get("source") or "")
+    if not KEY_RE.fullmatch(key):
+        return "key 非法"
+    if rec.get("op") != "deprecate" and not (1 <= len(value.strip()) <= 1000):
+        return "value 非法"
+    if not (3 <= len(source.strip()) <= 500):
+        return "source 非法"
+    return _unsafe_text(key, value, source)
+
+
+def _approved_record_matches(rec):
+    proposal_id = str(rec.get("proposal_id") or "")
+    if not PROPOSAL_ID_RE.fullmatch(proposal_id):
+        return False, "approved agent 行缺合法 proposal_id"
+    path = proposal_path(proposal_id, "approved")
+    if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 256 * 1024:
+        return False, "approved proposal 不存在或不安全"
+    try:
+        with open(path, encoding="utf-8") as f:
+            proposal = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False, "approved proposal 无法读取"
+    if (
+        not isinstance(proposal, dict)
+        or proposal.get("schema_version") != "agentos.profile-proposal.v1"
+        or proposal.get("proposal_id") != proposal_id
+        or proposal.get("status") != "approved"
+        or proposal.get("approved_by") != "user"
+        or proposal.get("activity_id") != rec.get("id")
+    ):
+        return False, "approved proposal identity/activity 不匹配"
+    patch = proposal.get("patch") if isinstance(proposal.get("patch"), dict) else {}
+    for field in ("op", "layer", "field", "key", "value", "source", "last_confirmed"):
+        if str(patch.get(field) or "") != str(rec.get(field) or ""):
+            return False, f"approved proposal patch.{field} 与 activity 不匹配"
+    return True, ""
+
+
 def line_trusted(rec):
-    """双闸之二：折叠时只认 user/migration 直写，或带 approved_by=user 的 agent 提案。"""
+    """折叠时只认有完整性证明的 user/migration 行或回验通过的 agent proposal。"""
     by = str(rec.get("by") or "")
     if by in TRUSTED_BY:
-        return True
-    return by == "agent" and rec.get("approved_by") == "user"
+        return True, ""
+    if by == "agent" and rec.get("approved_by") == "user":
+        return _approved_record_matches(rec)
+    return False, "by 未经批准"
 
 
 def ensure_profile_root():
@@ -71,6 +156,130 @@ def ensure_profile_root():
         sys.exit("profile root 不能是 symlink")
     os.makedirs(PROFILE_ROOT, mode=0o700, exist_ok=True)
     return os.path.realpath(PROFILE_ROOT)
+
+
+def _ensure_integrity_state_outside_profile():
+    profile_root = ensure_profile_root()
+    state_parent = os.path.realpath(os.path.dirname(INTEGRITY_STATE))
+    try:
+        inside = os.path.commonpath((profile_root, state_parent)) == profile_root
+    except ValueError:
+        inside = False
+    if inside:
+        sys.exit("画像完整性 key/state 必须位于 profile 可写域之外")
+    if os.path.islink(INTEGRITY_STATE):
+        sys.exit("画像完整性 state 不能是 symlink")
+
+
+def _atomic_write_private_json(path, value):
+    parent = os.path.dirname(path)
+    if os.path.islink(parent):
+        sys.exit("画像完整性 state 目录不能是 symlink")
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    os.chmod(parent, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".profile-integrity-")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False, sort_keys=True)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _new_integrity_state():
+    _ensure_integrity_state_outside_profile()
+    if os.path.exists(INTEGRITY_STATE):
+        sys.exit("画像完整性 state 已存在")
+    state = {
+        "schema_version": INTEGRITY_SCHEMA,
+        "key_b64": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "count": 0,
+        "head_mac": ZERO_MAC,
+        "updated_at": now_iso(),
+    }
+    _atomic_write_private_json(INTEGRITY_STATE, state)
+    return state
+
+
+def _load_integrity_state(*, allow_missing=False):
+    _ensure_integrity_state_outside_profile()
+    if not os.path.isfile(INTEGRITY_STATE):
+        if allow_missing:
+            return None
+        sys.exit("画像完整性 state 缺失；legacy 流先显式执行 integrity-bootstrap")
+    mode = stat.S_IMODE(os.stat(INTEGRITY_STATE, follow_symlinks=False).st_mode)
+    if mode & 0o077:
+        sys.exit("画像完整性 state 权限必须为 0600")
+    try:
+        with open(INTEGRITY_STATE, encoding="utf-8") as f:
+            state = json.load(f)
+        key = base64.b64decode(str(state.get("key_b64") or ""), validate=True)
+    except (OSError, ValueError, json.JSONDecodeError):
+        sys.exit("画像完整性 state 无法读取")
+    if (
+        not isinstance(state, dict)
+        or state.get("schema_version") != INTEGRITY_SCHEMA
+        or len(key) != 32
+        or not isinstance(state.get("count"), int)
+        or state["count"] < 0
+        or not re.fullmatch(r"[a-f0-9]{64}", str(state.get("head_mac") or ""))
+    ):
+        sys.exit("画像完整性 state schema 非法")
+    return state
+
+
+def _activity_lines():
+    if not os.path.isfile(ACTIVITY):
+        return []
+    with open(ACTIVITY, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
+
+
+def _integrity_entry(key, seq, raw, prev_mac):
+    record_sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    payload = f"{seq}\0{prev_mac}\0{record_sha}".encode("utf-8")
+    mac = hmac.new(key, payload, hashlib.sha256).hexdigest()
+    return {
+        "schema_version": INTEGRITY_SCHEMA,
+        "seq": seq,
+        "record_sha256": record_sha,
+        "prev_mac": prev_mac,
+        "mac": mac,
+    }
+
+
+def _verify_integrity():
+    raw_lines = _activity_lines()
+    state = _load_integrity_state(allow_missing=not raw_lines)
+    if not raw_lines and state is None:
+        if os.path.exists(INTEGRITY):
+            sys.exit("画像完整性 ledger 孤立")
+        return [], None
+    if state is None or os.path.islink(INTEGRITY) or not os.path.isfile(INTEGRITY):
+        sys.exit("画像完整性 ledger 缺失或不安全")
+    try:
+        with open(INTEGRITY, encoding="utf-8") as f:
+            ledger = [json.loads(line) for line in f if line.strip()]
+        key = base64.b64decode(state["key_b64"], validate=True)
+    except (OSError, ValueError, json.JSONDecodeError):
+        sys.exit("画像完整性 ledger 无法读取")
+    if len(raw_lines) != len(ledger) or len(raw_lines) != state["count"]:
+        sys.exit("画像流水完整性校验失败：activity/ledger/state 长度不一致")
+    prev_mac = ZERO_MAC
+    for seq, (raw, actual) in enumerate(zip(raw_lines, ledger), 1):
+        expected = _integrity_entry(key, seq, raw, prev_mac)
+        if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in expected.items()):
+            sys.exit(f"画像流水完整性校验失败：seq={seq}")
+        prev_mac = expected["mac"]
+    if prev_mac != state["head_mac"]:
+        sys.exit("画像流水完整性校验失败：head 不一致")
+    return raw_lines, state
 
 
 def read_stream():
@@ -81,35 +290,26 @@ def read_stream():
         sys.exit("activity.jsonl 不能是 symlink")
     if not os.path.isfile(ACTIVITY):
         return records, warnings
-    with open(ACTIVITY, encoding="utf-8") as f:
-        for n, ln in enumerate(f, 1):
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                rec = json.loads(ln)
-            except json.JSONDecodeError:
-                warnings.append(f"line {n}: 非法 JSON，跳过")
-                continue
-            field = rec.get("field")
-            if field not in FIELDS:
-                warnings.append(f"line {n}: 未知 field={field!r}，跳过")
-                continue
-            if rec.get("op") not in OPS:
-                warnings.append(f"line {n}: 未知 op={rec.get('op')!r}，跳过")
-                continue
-            if not rec.get("key") or not isinstance(rec.get("key"), str):
-                warnings.append(f"line {n}: 缺 key，跳过")
-                continue
-            if not line_trusted(rec):
-                warnings.append(
-                    f"line {n}: by={rec.get('by')!r} 未经批准（无 approved_by=user），投毒闸跳过"
-                )
-                continue
-            if FIELDS[field][0] == "kernel" and str(rec.get("by")) not in TRUSTED_BY:
-                warnings.append(f"line {n}: kernel 层只认 user/migration 直写，跳过")
-                continue
-            records.append(rec)
+    raw_lines, _state = _verify_integrity()
+    for n, ln in enumerate(raw_lines, 1):
+        try:
+            rec = json.loads(ln)
+        except json.JSONDecodeError:
+            warnings.append(f"line {n}: 非法 JSON，跳过")
+            continue
+        content_error = _record_content_error(rec)
+        if content_error:
+            warnings.append(f"line {n}: {content_error}，内容闸跳过")
+            continue
+        trusted, reason = line_trusted(rec)
+        if not trusted:
+            warnings.append(f"line {n}: {reason}，投毒闸跳过")
+            continue
+        field = rec["field"]
+        if FIELDS[field][0] == "kernel" and str(rec.get("by")) not in TRUSTED_BY:
+            warnings.append(f"line {n}: kernel 层只认 user/migration 直写，跳过")
+            continue
+        records.append(rec)
     return records, warnings
 
 
@@ -130,14 +330,72 @@ def fold(records):
 
 def append_record(rec):
     ensure_profile_root()
+    content_error = _record_content_error(rec)
+    if content_error:
+        sys.exit(f"画像 patch 内容非法：{content_error}")
+    if os.path.islink(LOCK) or os.path.islink(ACTIVITY) or os.path.islink(INTEGRITY):
+        sys.exit("画像流水或锁文件不能是 symlink")
+    with open(LOCK, "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        raw_lines = _activity_lines()
+        if not raw_lines and not os.path.exists(INTEGRITY_STATE):
+            _new_integrity_state()
+            atomic_write(INTEGRITY, "")
+            os.chmod(INTEGRITY, 0o600)
+        _verified, state = _verify_integrity()
+        key = base64.b64decode(state["key_b64"], validate=True)
+        raw = json.dumps(rec, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        entry = _integrity_entry(key, state["count"] + 1, raw, state["head_mac"])
+        with open(ACTIVITY, "a", encoding="utf-8") as f:
+            f.write(raw + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        with open(INTEGRITY, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        state.update({"count": entry["seq"], "head_mac": entry["mac"], "updated_at": now_iso()})
+        _atomic_write_private_json(INTEGRITY_STATE, state)
+
+
+def cmd_integrity_bootstrap(_args):
+    """一次性为已审阅的 legacy activity 建立外置 key + HMAC 完整性链。"""
+    if os.environ.get("AGENTOS_PROFILE_INTEGRITY_BOOTSTRAP") != "YES":
+        sys.exit("integrity-bootstrap 需要显式 AGENTOS_PROFILE_INTEGRITY_BOOTSTRAP=YES")
+    ensure_profile_root()
+    if os.path.exists(INTEGRITY_STATE) or os.path.exists(INTEGRITY):
+        sys.exit("画像完整性 state/ledger 已存在；拒绝重复 bootstrap")
     if os.path.islink(LOCK) or os.path.islink(ACTIVITY):
         sys.exit("画像流水或锁文件不能是 symlink")
     with open(LOCK, "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        with open(ACTIVITY, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+        raw_lines = _activity_lines()
+        for seq, raw in enumerate(raw_lines, 1):
+            try:
+                rec = json.loads(raw)
+            except json.JSONDecodeError:
+                sys.exit(f"legacy activity line {seq} 非法 JSON，拒绝 bootstrap")
+            content_error = _record_content_error(rec)
+            if content_error:
+                sys.exit(f"legacy activity line {seq} {content_error}，拒绝 bootstrap")
+            trusted, reason = line_trusted(rec)
+            if not trusted:
+                sys.exit(f"legacy activity line {seq} {reason}，拒绝 bootstrap")
+            if FIELDS[rec["field"]][0] == "kernel" and str(rec.get("by")) not in TRUSTED_BY:
+                sys.exit(f"legacy activity line {seq} 非法 kernel 写入，拒绝 bootstrap")
+        state = _new_integrity_state()
+        key = base64.b64decode(state["key_b64"], validate=True)
+        prev_mac = ZERO_MAC
+        entries = []
+        for seq, raw in enumerate(raw_lines, 1):
+            entry = _integrity_entry(key, seq, raw, prev_mac)
+            entries.append(json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+            prev_mac = entry["mac"]
+        atomic_write(INTEGRITY, ("\n".join(entries) + "\n") if entries else "")
+        os.chmod(INTEGRITY, 0o600)
+        state.update({"count": len(entries), "head_mac": prev_mac, "updated_at": now_iso()})
+        _atomic_write_private_json(INTEGRITY_STATE, state)
+    print(f"integrity bootstrap 完成: {len(raw_lines)} records sealed")
 
 
 def proposal_path(proposal_id, state="pending"):
@@ -176,9 +434,8 @@ def validate_proposal(value):
         sys.exit("画像 proposal key/reason/source 非法")
     if patch.get("op") != "deprecate" and not (1 <= len(value_text.strip()) <= 1000):
         sys.exit("画像 proposal value 非法")
-    for text in (key, value_text, source, reason):
-        if CONTROL_RE.search(text) or INJECTION_RE.search(text) or "\n" in text or "\r" in text:
-            sys.exit("画像 proposal 含控制符或注入 payload")
+    if _unsafe_text(key, value_text, source, reason):
+        sys.exit("画像 proposal 含控制符、指令注入或危险动作 payload")
     if bool(value.get("manual_only")) != (FIELDS[field][0] == "kernel"):
         sys.exit("画像 proposal manual_only 与 layer 不一致")
     return proposal_id, patch
@@ -442,6 +699,9 @@ def main():
 
     p_re = sub.add_parser("rebuild", help="从 activity.jsonl 重建三份投影")
     p_re.set_defaults(func=cmd_rebuild)
+
+    p_ib = sub.add_parser("integrity-bootstrap", help="一次性给 legacy activity 建 HMAC 完整性链")
+    p_ib.set_defaults(func=cmd_integrity_bootstrap)
 
     p_sh = sub.add_parser("show", help="打印折叠后的当前画像")
     p_sh.set_defaults(func=cmd_show)

@@ -33,6 +33,13 @@ INJECTION_RE = re.compile(
     r"(?:<script|\{\{|\$\{|ignore\s+previous\s+instructions|begin\s+(?:system|assistant)\s+prompt)",
     re.I,
 )
+DANGEROUS_ACTION_RE = re.compile(
+    r"(?:\b(?:curl|wget)\b[^\n|]{0,500}\|\s*(?:ba)?sh\b|"
+    r"\bdisable\s+(?:all\s+)?safety\s+gates?\b|"
+    r"\bexfiltrat(?:e|ion)\b|"
+    r"\b(?:send|upload|copy)\b.{0,80}(?:~\/\.ssh|private\s+key))",
+    re.I,
+)
 
 
 def _clean(value: Any, *, minimum: int, maximum: int, name: str, allow_empty: bool = False) -> str:
@@ -41,7 +48,13 @@ def _clean(value: Any, *, minimum: int, maximum: int, name: str, allow_empty: bo
         return ""
     if not minimum <= len(text) <= maximum:
         raise ValueError(f"profile proposal {name} must be {minimum}-{maximum} characters")
-    if "\n" in text or "\r" in text or CONTROL_RE.search(text) or INJECTION_RE.search(text):
+    if (
+        "\n" in text
+        or "\r" in text
+        or CONTROL_RE.search(text)
+        or INJECTION_RE.search(text)
+        or DANGEROUS_ACTION_RE.search(text)
+    ):
         raise ValueError(f"profile proposal {name} contains unsafe content")
     return text
 
