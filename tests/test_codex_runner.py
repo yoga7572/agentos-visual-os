@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from executor.codex_runner import _codex_argv, _project_codex_stream_line, gate_decision_approved
+from executor.codex_runner import _codex_argv, _critic_verdict, _project_codex_stream_line, gate_decision_approved
 from executor.config import ExecutorConfig
 from executor.io import sha256_file
 from executor.main import DispatchRequest
@@ -46,8 +46,10 @@ def _fake_codex(tmp_path: Path) -> Path:
         "    out.write_text('# FAIL\\n\\nEvidence does not satisfy the goal.\\n')\n"
         "elif '--output-schema' in args:\n"
         "    out.write_text(json.dumps({'value':'ok'}))\n"
+        "elif node == 'critic_review':\n"
+        "    out.write_text('# PASS\\n\\nEvidence satisfies the goal.\\n')\n"
         "else:\n"
-        "    out.write_text(f'# {node}\\n\\nPASS\\n')\n"
+        "    out.write_text(f'# {node}\\n\\nNode output.\\n')\n"
         "print(json.dumps({'type':'item.completed','item':{'id':f'item-{node}','type':'agent_message','text':'SECRET'}}), flush=True)\n"
         "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':10,'cached_input_tokens':2,'output_tokens':4,'reasoning_output_tokens':1}}), flush=True)\n"
         "with (root / 'fake-codex.events').open('a') as handle:\n"
@@ -269,7 +271,7 @@ def test_codex_projector_is_strict_allowlist_and_drops_secrets():
     assert secret not in json.dumps(projected)
     assert "command" not in projected and "error" not in projected
     stderr = _project_codex_stream_line(secret, "stderr", "node")
-    assert stderr == {"ts": stderr["ts"], "stream": "stderr", "kind": "codex_stderr", "node_id": "node", "bytes": len(secret)}
+    assert stderr == {"ts": stderr["ts"], "stream": "stderr", "kind": "codex_stderr", "provider": "codex", "node_id": "node", "bytes": len(secret)}
 
 
 def test_fake_codex_completes_multilayer_dag_and_durable_truth(tmp_path):
@@ -319,11 +321,13 @@ def test_fake_codex_gate_pause_answer_resume_preserves_done_nodes(tmp_path):
 
     assert paused["state"] == "PAUSED_AT_GATE"
     assert paused["runtime"]["node_status"]["root_a"] == "done"
+    assert paused["runtime"]["provider_sessions"]["root_a"]["session_id"] == "thread-root_a"
     assert service.gates(goal_id)[0]["gate_id"] == "critic_review"
     service.answer_gate(goal_id, "critic_review", decision="approve", rationale="evidence is sufficient", answered_by="user")
     ready = service.store.get(goal_id)
     assert ready["state"] == "READY_TO_RESUME"
     assert ready["runtime"]["node_status"]["root_a"] == "done"
+    assert ready["runtime"]["provider_sessions"]["root_a"]["session_id"] == "thread-root_a"
     service.dispatch(goal_id, "codex")
     completed = _wait_for_state(service, goal_id, {"COMPLETED", "FAILED", "CRASHED"})
 
@@ -415,6 +419,23 @@ def test_fake_codex_critic_fail_verdict_cannot_complete(tmp_path):
     assert goal["runtime"]["node_status"]["critic_review"] == "failed"
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("# PASS\n\nEvidence.\n", "PASS"),
+        ("\n## FAIL\n\nGap.\n", "FAIL"),
+        ("# Review\n\nPASS\n", None),
+        ("pass\n", None),
+        ("# PASS extra\n", None),
+    ],
+)
+def test_critic_markdown_verdict_must_be_first_exact_line(tmp_path, body, expected):
+    path = tmp_path / "critic.md"
+    path.write_text(body, encoding="utf-8")
+
+    assert _critic_verdict(path, "md") == expected
+
+
 def test_fake_codex_fast_failure_never_sticks_at_running(tmp_path):
     service, project, _fake = _service(tmp_path, mode="fail")
     goal_id = _prepare_goal(service, project)
@@ -423,6 +444,10 @@ def test_fake_codex_fast_failure_never_sticks_at_running(tmp_path):
     goal = _wait_for_state(service, goal_id, {"FAILED", "CRASHED"})
 
     assert goal["state"] == "FAILED"
+    assert goal["runtime"]["provider_sessions"]["root_a"] == {
+        "provider": "codex",
+        "session_id": "thread-root_a",
+    }
     assert service.codex_jobs.status(goal_id) is None
 
 

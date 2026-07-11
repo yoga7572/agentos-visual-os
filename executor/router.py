@@ -12,6 +12,7 @@ RULES: list[tuple[str, str, re.Pattern[str]]] = [
     ("R7", "irreversible", re.compile(r"\b(?:launchctl|crontab|cron\s+job)\b|开机启动|定时任务", re.I)),
     ("R9", "irreversible", re.compile(r"\b(?:DROP\s+TABLE|ALTER\s+TABLE|database\s+migration)\b|删表|数据库迁移|结构变更", re.I)),
     ("R11", "irreversible", re.compile(r"\b(?:destroy|delete\s+(?:the\s+)?(?:volume|cluster|bucket))\b|销毁资源|删除容器卷", re.I)),
+    ("R12", "irreversible", re.compile(r"\b(?:archive|move)\s+(?:the\s+)?(?:files?|documents?)\b|归档(?:项目)?(?:过程)?文档|移动.+文件", re.I)),
     ("R5", "m2-approval", re.compile(r"\b(?:spend|paid\s+api|budget)\b|花钱|付费调用|预算", re.I)),
     ("R8", "m2-approval", re.compile(r"\b(?:bulk\s+(?:post|upload)|mass\s+send)\b|批量外发|批量上传", re.I)),
     ("R10", "m2-approval", re.compile(r"\b(?:cookie|password|credential|api[_ -]?key|secret)\b|凭据|密钥|密码", re.I)),
@@ -19,7 +20,7 @@ RULES: list[tuple[str, str, re.Pattern[str]]] = [
 
 TYPE_PATTERNS = {
     "loop": re.compile(r"\bloop\b|长跑|持续(?:执行|巡检|迭代|优化)|反复迭代|直到.+(?:完成|收敛|通过)|watchdog|monitor\s+until", re.I),
-    "ops": re.compile(r"部署|发布|push|重启|迁移|清理|禁用|launchctl|deploy|release", re.I),
+    "ops": re.compile(r"部署|发布|push|重启|迁移|清理|禁用|归档|移动.+文件|launchctl|deploy|release|archive\s+(?:files?|documents?)", re.I),
     "review": re.compile(r"审查|复核|核验|对证|查\s*bug|review|code\s+review|audit", re.I),
     "research": re.compile(r"调研|研究|对比|选型|深挖|比较|最佳实践|research|investigate", re.I),
     "implement": re.compile(r"实现|落地|写|改|加|重构|修复|搭建|build|fix|feature|implement", re.I),
@@ -49,6 +50,7 @@ def classify_goal(goal: str) -> dict[str, Any]:
         risk = "m2-approval"
 
     task_type = "chat"
+    research_intent = TYPE_PATTERNS["research"].search(goal) is not None
     loop_match = TYPE_PATTERNS["loop"].search(goal)
     ops_match = TYPE_PATTERNS["ops"].search(goal)
     if loop_match:
@@ -113,6 +115,7 @@ def classify_goal(goal: str) -> dict[str, Any]:
         gate_type = "direction"
     return {
         "task_type": task_type,
+        "research_intent": research_intent,
         "risk": risk,
         "route": route,
         "route_rule": route_rule,

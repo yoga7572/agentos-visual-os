@@ -191,7 +191,7 @@ class ProcessReaper:
 
     def _reason(self, job: dict[str, Any], durable: dict[str, Any] | None, *, startup: bool) -> str | None:
         owner = job.get("executor_pid")
-        if isinstance(owner, int) and owner != os.getpid():
+        if isinstance(owner, int) and owner != os.getpid() and not self._owner_alive(job):
             return "sidecar_restart_orphan"
         if job.get("state") == "paused":
             age = _parse_age_seconds(job.get("paused_at") or job.get("updated_at"))
@@ -202,6 +202,13 @@ class ProcessReaper:
             if age is not None and age >= float(self.config.reaper_heartbeat_ttl_s):
                 return "heartbeat_ttl_exceeded"
         return None
+
+    def _owner_alive(self, job: dict[str, Any]) -> bool:
+        owner = job.get("executor_pid")
+        marker = job.get("executor_birth_marker")
+        if not isinstance(owner, int) or owner <= 0 or not isinstance(marker, str) or not marker:
+            return False
+        return process_birth_marker(owner) == marker
 
     def _collect_direct_children(self, pids: list[int]) -> list[int]:
         deadline = time.monotonic() + max(0.1, min(float(self.config.reaper_term_grace_s), 1.0))
@@ -317,7 +324,8 @@ class ProcessReaper:
                         continue
                 if not alive_records:
                     owned = self.jobs.status(goal_id)
-                    if owned and owned.get("alive") and job.get("executor_pid") == os.getpid():
+                    external_owner = job.get("executor_pid") != os.getpid() and self._owner_alive(job)
+                    if (owned and owned.get("alive") and job.get("executor_pid") == os.getpid()) or external_owner:
                         # A live worker can be between DAG nodes and legitimately have no child yet.
                         continue
                     with locked(job_path.parent / ".job.lock"):
@@ -328,8 +336,9 @@ class ProcessReaper:
                     results.append({"goal_id": goal_id, "action": "finalized", "reason": "pid_dead"})
                     continue
                 owned = self.jobs.status(goal_id)
+                external_owner = job.get("executor_pid") != os.getpid() and self._owner_alive(job)
                 reason = self._reason(job, durable, startup=startup)
-                if reason is None and not (owned and owned.get("alive")):
+                if reason is None and not (owned and owned.get("alive")) and not external_owner:
                     reason = "orphaned_job_ledger"
                 if reason is None:
                     continue

@@ -1,0 +1,536 @@
+<title>agentOS Cockpit — 高保真原型</title>
+<meta name="description" content="单人多智能体指挥台 · Linear 暗色底盘 + Temporal 时间线 + 收件箱式拍板" />
+<style>
+:root{
+  /* Linear 一手 token — 暗色底盘 */
+  --canvas:#010102;
+  --s1:#0f1011; --s2:#141516; --s3:#18191a; --s4:#191a1b;
+  --hair:#23252a; --hair-strong:#34343a; --hair-3:#3e3e44;
+  --ink:#f7f8f8; --ink-muted:#d0d6e0; --ink-subtle:#8a8f98; --ink-3:#62666d;
+  --accent:#5e6ad2; --accent-hover:#828fff; --accent-glow:rgba(94,106,210,.18);
+  /* 状态语义色 */
+  --st-run:#27a644; --st-done:#10b981; --st-wait:#f59e0b; --st-fail:#e53935; --st-idle:#62666d;
+  --st-run-bg:rgba(39,166,68,.14); --st-done-bg:rgba(16,185,129,.13);
+  --st-wait-bg:rgba(245,158,11,.14); --st-fail-bg:rgba(229,57,53,.14); --st-idle-bg:rgba(98,102,109,.12);
+  --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"JetBrains Mono","SFMono-Regular",Menlo,monospace;
+  --r:10px; --r-sm:7px;
+}
+:root[data-theme="light"]{
+  --canvas:#f6f6f7; --s1:#ffffff; --s2:#fbfbfc; --s3:#f2f2f4; --s4:#ffffff;
+  --hair:#e6e6ea; --hair-strong:#d4d4da; --hair-3:#cfcfd6;
+  --ink:#1a1b1f; --ink-muted:#3d4048; --ink-subtle:#6b6f78; --ink-3:#9a9ea8;
+  --accent:#5058c8; --accent-hover:#3f47b8; --accent-glow:rgba(80,88,200,.12);
+  --st-run-bg:rgba(39,166,68,.12); --st-done-bg:rgba(16,185,129,.11);
+  --st-wait-bg:rgba(245,158,11,.13); --st-fail-bg:rgba(229,57,53,.11); --st-idle-bg:rgba(98,102,109,.1);
+}
+@media (prefers-color-scheme:light){
+  :root:not([data-theme="dark"]){
+    --canvas:#f6f6f7; --s1:#ffffff; --s2:#fbfbfc; --s3:#f2f2f4; --s4:#ffffff;
+    --hair:#e6e6ea; --hair-strong:#d4d4da; --hair-3:#cfcfd6;
+    --ink:#1a1b1f; --ink-muted:#3d4048; --ink-subtle:#6b6f78; --ink-3:#9a9ea8;
+    --accent:#5058c8; --accent-hover:#3f47b8; --accent-glow:rgba(80,88,200,.12);
+    --st-run-bg:rgba(39,166,68,.12); --st-done-bg:rgba(16,185,129,.11);
+    --st-wait-bg:rgba(245,158,11,.13); --st-fail-bg:rgba(229,57,53,.11); --st-idle-bg:rgba(98,102,109,.1);
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:var(--sans); background:var(--canvas); color:var(--ink);
+  font-size:13px; line-height:1.5; -webkit-font-smoothing:antialiased;
+  font-feature-settings:"cv11","ss01"; letter-spacing:-.01em;
+}
+.tnum{font-variant-numeric:tabular-nums}
+button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+
+/* ===== 三栏骨架 ===== */
+.app{display:grid;grid-template-columns:220px 1fr 340px;height:100vh;overflow:hidden}
+@media(max-width:1080px){.app{grid-template-columns:64px 1fr}.peek{display:none}}
+@media(max-width:720px){.app{grid-template-columns:1fr}.nav{display:none}}
+
+/* ===== 左栏 导航 ===== */
+.nav{background:var(--s1);border-right:1px solid var(--hair);display:flex;flex-direction:column;padding:14px 10px;gap:2px;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:9px;padding:6px 8px 16px;}
+.brand-mark{width:22px;height:22px;border-radius:6px;background:linear-gradient(140deg,var(--accent),#7d88e8);position:relative;flex:none;box-shadow:0 0 0 1px rgba(255,255,255,.06) inset}
+.brand-mark::after{content:"";position:absolute;inset:6px;border-radius:2px;background:var(--canvas);opacity:.55}
+.brand-name{font-weight:600;font-size:13.5px;letter-spacing:-.02em}
+.brand-name span{color:var(--ink-subtle);font-weight:510}
+.nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-3);font-weight:590;padding:14px 8px 5px}
+.nav-item{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:var(--r-sm);color:var(--ink-subtle);font-weight:510;width:100%;text-align:left;position:relative;transition:background .12s,color .12s}
+.nav-item:hover{background:var(--s2);color:var(--ink-muted)}
+.nav-item.on{background:var(--s3);color:var(--ink)}
+.nav-item.on .ni-ico{color:var(--accent)}
+.ni-ico{width:16px;height:16px;flex:none;color:var(--ink-3);display:grid;place-items:center}
+.ni-ico svg{width:15px;height:15px}
+.ni-badge{margin-left:auto;font-size:10.5px;font-weight:600;background:var(--accent);color:#fff;min-width:17px;height:17px;border-radius:9px;display:grid;place-items:center;padding:0 5px}
+.ni-badge.muted{background:var(--s4);color:var(--ink-subtle);box-shadow:0 0 0 1px var(--hair)}
+.nav-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--hair)}
+.nav-mini{padding:0 8px}
+@media(max-width:1080px){.brand-name,.nav-label,.ni-txt,.ni-badge{display:none}.nav{align-items:center}.nav-item{justify-content:center;padding:9px}.brand{justify-content:center;padding:6px 0 16px}}
+
+/* ===== 中栏 主区 ===== */
+.main{overflow-y:auto;background:var(--canvas);display:flex;flex-direction:column}
+.topbar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--canvas) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--hair);padding:13px 22px;display:flex;align-items:center;gap:14px}
+.pane-title{font-size:15px;font-weight:600;letter-spacing:-.02em}
+.pane-sub{color:var(--ink-subtle);font-size:12px;font-weight:510}
+.topbar-r{margin-left:auto;display:flex;align-items:center;gap:9px}
+.theme-btn,.icon-btn{width:30px;height:30px;border-radius:var(--r-sm);color:var(--ink-subtle);display:grid;place-items:center;transition:background .12s,color .12s}
+.theme-btn:hover,.icon-btn:hover{background:var(--s2);color:var(--ink)}
+.theme-btn svg,.icon-btn svg{width:16px;height:16px}
+.content{padding:20px 22px 60px;max-width:820px;width:100%}
+
+/* 派活输入条 */
+.dispatch{display:flex;gap:9px;align-items:center;background:var(--s1);border:1px solid var(--hair);border-radius:var(--r);padding:10px 12px;margin-bottom:22px;transition:border-color .15s,box-shadow .15s}
+.dispatch:focus-within{border-color:var(--hair-strong);box-shadow:0 0 0 3px var(--accent-glow)}
+.dispatch .d-ico{color:var(--accent);flex:none;display:grid;place-items:center}
+.dispatch .d-ico svg{width:17px;height:17px}
+.dispatch input{flex:1;background:none;border:none;color:var(--ink);font-size:13.5px;font-family:inherit}
+.dispatch input::placeholder{color:var(--ink-3)}
+.dispatch input:focus{outline:none}
+.d-send{background:var(--accent);color:#fff;font-weight:590;padding:6px 13px;border-radius:var(--r-sm);font-size:12.5px;transition:background .12s}
+.d-send:hover{background:var(--accent-hover)}
+.d-hint{font-size:11px;color:var(--ink-3);font-weight:510}
+
+/* section 标题 */
+.sec-head{display:flex;align-items:baseline;gap:9px;margin:26px 2px 12px}
+.sec-head:first-of-type{margin-top:0}
+.sec-t{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-muted)}
+.sec-c{font-size:11px;color:var(--ink-3);font-weight:590;background:var(--s2);padding:1px 7px;border-radius:20px;box-shadow:0 0 0 1px var(--hair)}
+.sec-more{margin-left:auto;font-size:11.5px;color:var(--ink-subtle);font-weight:510}
+.sec-more:hover{color:var(--accent)}
+
+/* ===== 收件箱式 gate 卡 ===== */
+.inbox{display:flex;flex-direction:column;gap:9px}
+.gate{background:var(--s1);border:1px solid var(--hair);border-radius:var(--r);padding:14px 15px;position:relative;transition:border-color .14s,transform .14s;cursor:pointer}
+.gate:hover{border-color:var(--hair-strong)}
+.gate.urgent{border-left:2px solid var(--st-wait)}
+.gate.irrev{border-left:2px solid var(--st-fail)}
+.gate-top{display:flex;align-items:center;gap:9px;margin-bottom:8px}
+.gate-kind{font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;padding:2px 7px;border-radius:5px}
+.gk-dir{color:var(--accent);background:var(--accent-glow)}
+.gk-irr{color:var(--st-fail);background:var(--st-fail-bg)}
+.gk-appr{color:var(--st-wait);background:var(--st-wait-bg)}
+.gate-goal{font-size:11.5px;color:var(--ink-subtle);font-weight:510;margin-left:auto;font-family:var(--mono)}
+.gate-q{font-size:13.5px;font-weight:510;color:var(--ink);margin-bottom:5px;line-height:1.45}
+.gate-ctx{font-size:12px;color:var(--ink-subtle);line-height:1.5;margin-bottom:11px}
+.gate-ctx code{font-family:var(--mono);font-size:11.5px;background:var(--s3);color:var(--ink-muted);padding:1.5px 5px;border-radius:4px}
+.gate-acts{display:flex;gap:7px;flex-wrap:wrap}
+.ga{padding:6px 13px;border-radius:var(--r-sm);font-weight:590;font-size:12.5px;transition:all .12s;box-shadow:0 0 0 1px var(--hair)}
+.ga:hover{transform:translateY(-1px)}
+.ga-approve{background:var(--accent);color:#fff;box-shadow:none}
+.ga-approve:hover{background:var(--accent-hover)}
+.ga-reject{color:var(--st-fail);background:var(--st-fail-bg);box-shadow:none}
+.ga-edit{color:var(--ink-muted);background:var(--s3);box-shadow:none}
+.ga-defer{color:var(--ink-subtle);background:transparent}
+.ga-defer:hover{background:var(--s2)}
+
+/* ===== 舰队实况 时间线 ===== */
+.fleet{display:flex;flex-direction:column;gap:1px;background:var(--hair);border:1px solid var(--hair);border-radius:var(--r);overflow:hidden}
+.frow{display:grid;grid-template-columns:118px 1fr 96px;align-items:center;gap:12px;background:var(--s1);padding:11px 14px;transition:background .12s;cursor:pointer}
+.frow:hover{background:var(--s2)}
+.fr-agent{display:flex;align-items:center;gap:8px;min-width:0}
+.fr-dot{width:7px;height:7px;border-radius:50%;flex:none}
+.fr-dot.run{background:var(--st-run);box-shadow:0 0 0 3px var(--st-run-bg);animation:pulse 1.8s ease-in-out infinite}
+.fr-dot.wait{background:var(--st-wait);box-shadow:0 0 0 3px var(--st-wait-bg)}
+.fr-dot.done{background:var(--st-done)}
+.fr-dot.fail{background:var(--st-fail);box-shadow:0 0 0 3px var(--st-fail-bg)}
+.fr-dot.idle{background:var(--st-idle)}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 3px var(--st-run-bg)}50%{box-shadow:0 0 0 5px rgba(39,166,68,.06)}}
+@media(prefers-reduced-motion:reduce){.fr-dot.run{animation:none}}
+.fr-name{font-weight:590;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr-eng{font-family:var(--mono);font-size:10px;color:var(--ink-3);white-space:nowrap}
+/* 时间线 span 语法 */
+.fr-track{position:relative;height:22px;border-radius:5px;background:var(--s3);overflow:hidden}
+.fr-span{position:absolute;top:0;bottom:0;border-radius:5px;display:flex;align-items:center;padding:0 8px;font-size:10.5px;font-weight:590;font-family:var(--mono);color:var(--ink);white-space:nowrap;overflow:hidden}
+.fr-span.run{background:var(--st-run-bg);color:#5fd483}
+.fr-span.run::after{content:"";position:absolute;right:0;top:0;bottom:0;width:24px;background:linear-gradient(90deg,transparent,var(--st-run-bg));animation:sweep 1.6s linear infinite}
+@keyframes sweep{0%{transform:translateX(-40px)}100%{transform:translateX(4px)}}
+@media(prefers-reduced-motion:reduce){.fr-span.run::after{animation:none}}
+.fr-span.done{background:var(--st-done-bg);color:#4fd6ae}
+.fr-span.wait{background:var(--st-wait-bg);color:#f6bd5f}
+.fr-span.fail{background:var(--st-fail-bg);color:#f0736e}
+.fr-meta{text-align:right;font-size:11px;color:var(--ink-subtle);font-weight:510}
+.fr-meta .fr-state{font-weight:600;font-size:10.5px;text-transform:uppercase;letter-spacing:.03em}
+.st-run{color:var(--st-run)}.st-wait{color:var(--st-wait)}.st-done{color:var(--st-done)}.st-fail{color:var(--st-fail)}.st-idle{color:var(--ink-3)}
+
+/* KPI 排 */
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:8px}
+@media(max-width:560px){.kpis{grid-template-columns:repeat(2,1fr)}}
+.kpi{background:var(--s1);border:1px solid var(--hair);border-radius:var(--r);padding:13px 14px}
+.kpi-l{font-size:11px;color:var(--ink-subtle);font-weight:510;margin-bottom:7px;display:flex;align-items:center;gap:6px}
+.kpi-v{font-size:23px;font-weight:600;letter-spacing:-.03em;line-height:1}
+.kpi-d{font-size:11px;font-weight:590;margin-top:6px}
+.kpi-d.up{color:var(--st-done)}.kpi-d.warn{color:var(--st-wait)}
+
+/* 其他面占位 */
+.placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:70px 20px;text-align:center;gap:12px}
+.ph-ico{width:44px;height:44px;border-radius:12px;background:var(--s2);display:grid;place-items:center;color:var(--ink-3);box-shadow:0 0 0 1px var(--hair)}
+.ph-ico svg{width:22px;height:22px}
+.ph-t{font-size:14px;font-weight:600;color:var(--ink-muted)}
+.ph-d{font-size:12.5px;color:var(--ink-subtle);max-width:340px;line-height:1.55}
+.ph-tag{font-family:var(--mono);font-size:11px;color:var(--accent);background:var(--accent-glow);padding:3px 9px;border-radius:6px}
+
+/* DAG 编排面 mini */
+.dag{background:var(--s1);border:1px solid var(--hair);border-radius:var(--r);padding:20px;margin-top:4px}
+.dag-flow{display:flex;align-items:center;gap:0;flex-wrap:wrap;row-gap:14px}
+.dnode{background:var(--s3);border:1px solid var(--hair-strong);border-radius:var(--r-sm);padding:9px 12px;font-size:12px;font-weight:510;display:flex;flex-direction:column;gap:3px;min-width:0}
+.dnode.gate{border-color:var(--st-wait);border-style:dashed}
+.dnode.active{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-glow)}
+.dnode-t{font-weight:590;white-space:nowrap}
+.dnode-s{font-family:var(--mono);font-size:9.5px;color:var(--ink-3)}
+.darrow{width:26px;height:1px;background:var(--hair-3);position:relative;flex:none}
+.darrow::after{content:"";position:absolute;right:0;top:-2.5px;border:3px solid transparent;border-left-color:var(--hair-3)}
+
+/* ===== 右栏 详情抽屉 ===== */
+.peek{background:var(--s1);border-left:1px solid var(--hair);overflow-y:auto;display:flex;flex-direction:column}
+.peek-head{padding:16px 18px 13px;border-bottom:1px solid var(--hair);position:sticky;top:0;background:var(--s1);z-index:2}
+.peek-kind{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--accent);margin-bottom:6px}
+.peek-t{font-size:14.5px;font-weight:600;letter-spacing:-.02em;line-height:1.35;margin-bottom:9px}
+.peek-pills{display:flex;gap:6px;flex-wrap:wrap}
+.pill{font-size:10.5px;font-weight:590;padding:2.5px 8px;border-radius:20px;display:inline-flex;align-items:center;gap:5px}
+.pill.run{color:var(--st-run);background:var(--st-run-bg)}
+.pill.wait{color:var(--st-wait);background:var(--st-wait-bg)}
+.pill-mono{font-family:var(--mono);color:var(--ink-subtle);background:var(--s3)}
+.peek-body{padding:15px 18px;display:flex;flex-direction:column;gap:18px}
+.peek-sec-l{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);font-weight:590;margin-bottom:9px}
+/* 生命周期步进 */
+.steps{display:flex;flex-direction:column;gap:0}
+.step{display:grid;grid-template-columns:20px 1fr;gap:10px;padding-bottom:14px;position:relative}
+.step:not(:last-child)::before{content:"";position:absolute;left:9.5px;top:18px;bottom:-2px;width:1.5px;background:var(--hair-strong)}
+.step.done::before{background:var(--st-done)}
+.step-dot{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:10px;z-index:1;box-shadow:0 0 0 4px var(--s1)}
+.step.done .step-dot{background:var(--st-done-bg);color:var(--st-done)}
+.step.now .step-dot{background:var(--accent-glow);color:var(--accent);box-shadow:0 0 0 4px var(--s1),0 0 0 6px var(--accent-glow)}
+.step.wait-dot .step-dot{background:var(--st-wait-bg);color:var(--st-wait)}
+.step.todo .step-dot{background:var(--s3);color:var(--ink-3)}
+.step-txt{padding-top:1px}
+.step-n{font-size:12.5px;font-weight:590;color:var(--ink)}
+.step.todo .step-n{color:var(--ink-3);font-weight:510}
+.step-m{font-size:11px;color:var(--ink-subtle);font-family:var(--mono);margin-top:2px}
+/* 事件流 */
+.evlog{background:var(--canvas);border:1px solid var(--hair);border-radius:var(--r-sm);padding:11px 12px;font-family:var(--mono);font-size:11px;line-height:1.7;max-height:180px;overflow-y:auto}
+.evline{color:var(--ink-subtle);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.evline .t{color:var(--ink-3)}
+.evline .ok{color:var(--st-done)}
+.evline .warn{color:var(--st-wait)}
+.evline .acc{color:var(--accent-hover)}
+/* 控制按钮 */
+.ctrls{display:flex;gap:7px}
+.ctrl{flex:1;padding:8px;border-radius:var(--r-sm);font-weight:590;font-size:12px;background:var(--s3);color:var(--ink-muted);box-shadow:0 0 0 1px var(--hair);display:flex;align-items:center;justify-content:center;gap:6px;transition:all .12s}
+.ctrl:hover{background:var(--s4);color:var(--ink)}
+.ctrl svg{width:14px;height:14px}
+.ctrl.stop:hover{color:var(--st-fail);box-shadow:0 0 0 1px var(--st-fail)}
+.peek-empty{padding:60px 22px;text-align:center;color:var(--ink-3);font-size:12.5px;line-height:1.6}
+
+/* 滚动条 */
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:var(--hair-strong);border-radius:6px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:var(--hair-3);background-clip:padding-box}
+::-webkit-scrollbar-track{background:transparent}
+
+.fade{animation:fade .22s ease}
+@keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+</style>
+
+<div class="app">
+  <!-- ============ 左栏 导航 ============ -->
+  <aside class="nav">
+    <div class="brand">
+      <div class="brand-mark"></div>
+      <div class="brand-name">agentOS<span> Cockpit</span></div>
+    </div>
+
+    <div class="nav-label">工作台</div>
+    <button class="nav-item on" data-pane="decide">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg></span>
+      <span class="ni-txt">今日拍板台</span><span class="ni-badge">3</span>
+    </button>
+    <button class="nav-item" data-pane="orchestrate">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v3a2 2 0 002 2h8a2 2 0 002-2v-3M12 13.5v2"/></svg></span>
+      <span class="ni-txt">编排</span>
+    </button>
+    <button class="nav-item" data-pane="observe">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="2.5"/></svg></span>
+      <span class="ni-txt">观测</span><span class="ni-badge muted">7</span>
+    </button>
+    <button class="nav-item" data-pane="assets">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 12l9 4 9-4M3 17l9 4 9-4"/></svg></span>
+      <span class="ni-txt">资产</span>
+    </button>
+    <button class="nav-item" data-pane="review">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20a8 8 0 100-16 8 8 0 000 16z"/><path d="M12 8v4l3 2"/></svg></span>
+      <span class="ni-txt">复盘坊</span>
+    </button>
+
+    <div class="nav-label">连接的能力</div>
+    <button class="nav-item" data-pane="observe">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg></span>
+      <span class="ni-txt">Claude / Codex</span><span class="ni-badge muted">4</span>
+    </button>
+    <button class="nav-item" data-pane="assets">
+      <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4h16v16H4z"/><path d="M9 9h6v6H9z"/></svg></span>
+      <span class="ni-txt">Skills · MCP</span>
+    </button>
+
+    <div class="nav-foot nav-mini">
+      <button class="nav-item" data-pane="observe">
+        <span class="ni-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg></span>
+        <span class="ni-txt">系统健康</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- ============ 中栏 主区 ============ -->
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <div class="pane-title" id="paneTitle">今日拍板台</div>
+      </div>
+      <div class="pane-sub" id="paneSub">3 件等你拍板 · 4 个 agent 在跑</div>
+      <div class="topbar-r">
+        <button class="icon-btn" title="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg></button>
+        <button class="theme-btn" id="themeToggle" title="切换主题">
+          <svg id="iconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="content" id="content"><!-- 面板注入 --></div>
+  </main>
+
+  <!-- ============ 右栏 详情抽屉 ============ -->
+  <aside class="peek" id="peek"><!-- 抽屉注入 --></aside>
+</div>
+
+<script>
+/* ============ 示意数据（数字为虚构） ============ */
+const GATES=[
+  {id:"g1",kind:"irrev",kindLabel:"不可逆",kindClass:"gk-irr",goal:"g-...220647",
+   q:"批准把 demo-project 里 24 篇 scratchpad/audit-demo 过程稿归档到 _archive/？",
+   ctx:'确定性 mover 会移动 <code>scratchpad/audit-demo/*.md</code> → <code>_archive/agentos-proposed/</code>，逐文件可回滚。<b>SSOT 与正式页已排除。</b>',
+   urgent:true},
+  {id:"g2",kind:"appr",kindLabel:"部署批准",kindClass:"gk-appr",goal:"g-...071133",
+   q:"批准 apply Tailscale Serve，把 6890/6891 反代到 tailnet？",
+   ctx:'仅当前 tailnet 内设备可达，<code>127.0.0.1</code> 不裸暴露公网。手机装同账号后可访问 <code>100.x</code>。',
+   urgent:false},
+  {id:"g3",kind:"dir",kindLabel:"方向确认",kindClass:"gk-dir",goal:"g-...065451",
+   q:"前端重设计选「深空黑指挥中心 + Linear 薰衣草紫」这个方向？",
+   ctx:'四路调研（GitHub / 黑客松 / 商业标杆 / 设计社区）独立收敛到此方向。确认后落到真前端。',
+   urgent:false},
+];
+const FLEET=[
+  {name:"文档治理·内容级分类",eng:"codex·gpt-5.6",state:"run",stateL:"跑中",span:"run",spanW:72,spanX:0,spanT:"apply · node 3/5",meta:"4m12s"},
+  {name:"P0 wiki 写回边界修复",eng:"codex·gpt-5.6",state:"run",stateL:"跑中",span:"run",spanW:54,spanX:0,spanT:"implement · 2/4",meta:"2m38s"},
+  {name:"demo-project 语义索引构建",eng:"codex·gpt-5.6",state:"wait",stateL:"等拍板",span:"wait",spanW:40,spanX:0,spanT:"gate · 待批准",meta:"挂起"},
+  {name:"远程状态真实探测",eng:"codex·gpt-5.6",state:"done",stateL:"完成",span:"done",spanW:100,spanX:0,spanT:"sealed",meta:"8m04s"},
+  {name:"reaper 僵尸回收核验",eng:"opus·验证",state:"done",stateL:"完成",span:"done",spanW:100,spanX:0,spanT:"PASS · 零 BLOCKER",meta:"7m11s"},
+  {name:"手机控场安全核验",eng:"opus·验证",state:"fail",stateL:"已停",span:"fail",spanW:33,spanX:0,spanT:"用户中止",meta:"1m02s"},
+];
+
+/* ============ 面板渲染 ============ */
+const PANES={
+  decide(){
+    return `
+    <div class="dispatch">
+      <span class="d-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12h14M12 5l7 7-7 7"/></svg></span>
+      <input placeholder="一句话派活 —— 例：把 demo-project 的过程稿归档，只留 SSOT" />
+      <span class="d-hint">↵ 分诊</span>
+      <button class="d-send">派活</button>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="kpi-l">等你拍板</div><div class="kpi-v tnum" style="color:var(--st-wait)">3</div><div class="kpi-d warn">1 个不可逆</div></div>
+      <div class="kpi"><div class="kpi-l">在跑 agent</div><div class="kpi-v tnum">4</div><div class="kpi-d up">全部健康</div></div>
+      <div class="kpi"><div class="kpi-l">今日完成</div><div class="kpi-v tnum">11</div><div class="kpi-d up">↑ 已沉淀 9</div></div>
+      <div class="kpi"><div class="kpi-l">token · 今日</div><div class="kpi-v tnum">2.4<span style="font-size:13px;color:var(--ink-subtle)">M</span></div><div class="kpi-d">codex 占 88%</div></div>
+    </div>
+
+    <div class="sec-head"><span class="sec-t">等你拍板</span><span class="sec-c">3</span><button class="sec-more">全部收件箱 →</button></div>
+    <div class="inbox">
+      ${GATES.map(g=>`
+      <div class="gate ${g.urgent?'urgent':''} ${g.kind==='irrev'?'irrev':''}" data-gate="${g.id}">
+        <div class="gate-top">
+          <span class="gate-kind ${g.kindClass}">${g.kindLabel}</span>
+          <span class="gate-goal">${g.goal}</span>
+        </div>
+        <div class="gate-q">${g.q}</div>
+        <div class="gate-ctx">${g.ctx}</div>
+        <div class="gate-acts">
+          <button class="ga ga-approve">批准</button>
+          <button class="ga ga-edit">改后批准</button>
+          <button class="ga ga-reject">驳回</button>
+          <button class="ga ga-defer">稍后</button>
+        </div>
+      </div>`).join('')}
+    </div>
+
+    <div class="sec-head"><span class="sec-t">舰队实况</span><span class="sec-c">6</span><button class="sec-more" data-goto="observe">观测面 →</button></div>
+    ${fleetTable(FLEET.slice(0,4))}
+    `;
+  },
+
+  orchestrate(){
+    return `
+    <div class="dispatch">
+      <span class="d-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5v14M5 12h14"/></svg></span>
+      <input placeholder="新 goal —— 分诊后生成任务图，你批准再执行" />
+      <button class="d-send">分诊</button>
+    </div>
+    <div class="sec-head"><span class="sec-t">当前 goal · 任务图</span><span class="sec-c">g-...220647</span></div>
+    <div class="dag">
+      <div class="dag-flow">
+        <div class="dnode"><span class="dnode-t">扫描文档</span><span class="dnode-s">done · 120 篇</span></div>
+        <div class="darrow"></div>
+        <div class="dnode"><span class="dnode-t">内容级分类</span><span class="dnode-s">done · 24 候选</span></div>
+        <div class="darrow"></div>
+        <div class="dnode gate"><span class="dnode-t">⚑ 归档 gate</span><span class="dnode-s">待你拍板</span></div>
+        <div class="darrow"></div>
+        <div class="dnode active"><span class="dnode-t">确定性 mover</span><span class="dnode-s">running</span></div>
+        <div class="darrow"></div>
+        <div class="dnode"><span class="dnode-t">Critic 复核</span><span class="dnode-s">todo</span></div>
+      </div>
+    </div>
+    <div class="sec-head"><span class="sec-t">执行模板</span><span class="sec-c">5</span></div>
+    ${['research 调研','implement 实现','review 审查','loop 长跑','ops 部署'].map((t,i)=>`
+    <div class="frow" style="grid-template-columns:1fr auto">
+      <div class="fr-agent"><span class="fr-dot ${i<3?'done':'idle'}"></span><span class="fr-name">${t}</span></div>
+      <span class="fr-eng">${i<3?'已投产':'新增'}</span>
+    </div>`).join('')}
+    `;
+  },
+
+  observe(){
+    return `
+    <div class="sec-head"><span class="sec-t">舰队实况 · 全部</span><span class="sec-c">6</span><span class="sec-more">time · compact · full-history</span></div>
+    ${fleetTable(FLEET)}
+    <div class="sec-head"><span class="sec-t">数据源脉搏</span><span class="sec-c">16 适配器</span></div>
+    <div class="kpis" style="grid-template-columns:repeat(4,1fr)">
+      ${[['Claude 会话','4','活跃','up'],['Codex 事件','2.4M','token','' ],['Skills','41','可调用',''],['MCP','9','待探活','warn']].map(k=>`
+      <div class="kpi"><div class="kpi-l">${k[0]}</div><div class="kpi-v tnum" style="font-size:19px">${k[1]}</div><div class="kpi-d ${k[3]}">${k[2]}</div></div>`).join('')}
+    </div>
+    `;
+  },
+
+  assets(){
+    return placeholder("资产","跑完的 goal 沉淀成的记忆卡、产物、可复用模板都在这里。","P4 · 死资产判定 + 归档动作走 gate");
+  },
+  review(){
+    return placeholder("复盘坊","每个 goal 收口后的 retro 在这里回看、提炼成 wiki，看哪里能做得更好。","P5 · seal 真写 agentOS 专属记忆库");
+  },
+};
+
+function fleetTable(rows){
+  return `<div class="fleet">${rows.map(r=>`
+    <div class="frow" data-fleet="${r.name}">
+      <div class="fr-agent">
+        <span class="fr-dot ${r.state}"></span>
+        <div style="min-width:0">
+          <div class="fr-name">${r.name}</div>
+          <div class="fr-eng">${r.eng}</div>
+        </div>
+      </div>
+      <div class="fr-track"><div class="fr-span ${r.span}" style="left:${r.spanX}%;width:${r.spanW}%">${r.spanT}</div></div>
+      <div class="fr-meta"><div class="fr-state st-${r.state}">${r.stateL}</div><div class="tnum">${r.meta}</div></div>
+    </div>`).join('')}</div>`;
+}
+function placeholder(t,d,tag){
+  return `<div class="placeholder fade">
+    <div class="ph-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 12l9 4 9-4M3 17l9 4 9-4"/></svg></div>
+    <div class="ph-t">${t}</div><div class="ph-d">${d}</div><div class="ph-tag">${tag}</div>
+  </div>`;
+}
+
+/* ============ 右栏抽屉 ============ */
+function peekGoal(){
+  return `
+  <div class="peek-head">
+    <div class="peek-kind">Goal 详情</div>
+    <div class="peek-t">文档治理 · 内容级分类归档</div>
+    <div class="peek-pills">
+      <span class="pill run"><span class="fr-dot run" style="width:6px;height:6px"></span>RUNNING</span>
+      <span class="pill pill-mono">g-...220647</span>
+      <span class="pill pill-mono">codex·gpt-5.6</span>
+    </div>
+  </div>
+  <div class="peek-body">
+    <div>
+      <div class="peek-sec-l">生命周期</div>
+      <div class="steps">
+        <div class="step done"><div class="step-dot">✓</div><div class="step-txt"><div class="step-n">分诊 · 生成任务图</div><div class="step-m">router → 5 节点 DAG</div></div></div>
+        <div class="step done"><div class="step-dot">✓</div><div class="step-txt"><div class="step-n">你批准计划</div><div class="step-m">answered_by: user</div></div></div>
+        <div class="step now"><div class="step-dot">●</div><div class="step-txt"><div class="step-n">执行中 · node 3/5</div><div class="step-m">确定性 mover · 24 文件</div></div></div>
+        <div class="step wait-dot"><div class="step-dot">⚑</div><div class="step-txt"><div class="step-n">归档 gate</div><div class="step-m">不可逆 · 等你拍板</div></div></div>
+        <div class="step todo"><div class="step-dot">○</div><div class="step-txt"><div class="step-n">seal 沉淀</div><div class="step-m">→ agentOS 专属记忆库</div></div></div>
+      </div>
+    </div>
+    <div>
+      <div class="peek-sec-l">实时事件流</div>
+      <div class="evlog">
+        <div class="evline"><span class="t">00:04:01</span> scan complete · <span class="ok">120 md</span></div>
+        <div class="evline"><span class="t">00:04:06</span> frontmatter 解析 · superseded 检出 5</div>
+        <div class="evline"><span class="t">00:04:09</span> <span class="acc">分类</span> process=24 stale=8 ssot=6</div>
+        <div class="evline"><span class="t">00:04:11</span> mover 就绪 · 逐文件可回滚</div>
+        <div class="evline"><span class="t">00:04:12</span> <span class="warn">⚑ 挂起归档 gate</span> 等人拍板</div>
+      </div>
+    </div>
+    <div>
+      <div class="peek-sec-l">控制</div>
+      <div class="ctrls">
+        <button class="ctrl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>暂停</button>
+        <button class="ctrl stop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>停止</button>
+        <button class="ctrl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v6h6M20 20v-6h-6"/><path d="M20 9A8 8 0 006 5.3L4 7M4 15a8 8 0 0014 3.7l2-1.7"/></svg>重跑</button>
+      </div>
+    </div>
+  </div>`;
+}
+function peekEmpty(){
+  return `<div class="peek-empty">选一个 goal 或 agent<br>这里看它的生命周期、事件流、能暂停/停/重跑</div>`;
+}
+
+/* ============ 交互 ============ */
+const content=document.getElementById('content');
+const peek=document.getElementById('peek');
+const titleMap={decide:['今日拍板台','3 件等你拍板 · 4 个 agent 在跑'],orchestrate:['编排','分诊 → 任务图 → 批准 → 执行'],observe:['观测','6 个 agent · 16 数据源适配器'],assets:['资产','跑完的产物与记忆卡'],review:['复盘坊','每个 goal 的 retro 与提炼']};
+
+function render(pane){
+  content.innerHTML=`<div class="fade">${PANES[pane]()}</div>`;
+  const [t,s]=titleMap[pane];
+  document.getElementById('paneTitle').textContent=t;
+  document.getElementById('paneSub').textContent=s;
+  // 拍板台默认打开一个 goal 抽屉，其他面清空
+  peek.innerHTML = pane==='decide'||pane==='orchestrate'||pane==='observe' ? peekGoal() : peekEmpty();
+  bindRows();
+}
+function bindRows(){
+  content.querySelectorAll('[data-fleet],[data-gate]').forEach(el=>{
+    el.addEventListener('click',e=>{ if(e.target.closest('.ga'))return; peek.innerHTML=peekGoal(); });
+  });
+  content.querySelectorAll('.ga').forEach(b=>b.addEventListener('click',e=>{
+    e.stopPropagation();
+    const gate=b.closest('.gate'); const label=b.textContent;
+    gate.style.transition='opacity .25s,transform .25s,margin .3s,padding .3s,height .3s';
+    gate.style.opacity='0';gate.style.transform='translateX(8px)';
+    setTimeout(()=>{gate.style.height=gate.offsetHeight+'px';requestAnimationFrame(()=>{gate.style.height='0';gate.style.margin='0';gate.style.padding='0';gate.style.overflow='hidden';});},180);
+  }));
+  content.querySelectorAll('[data-goto]').forEach(el=>el.addEventListener('click',()=>go(el.dataset.goto)));
+}
+function go(pane){
+  document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('on',n.dataset.pane===pane));
+  render(pane);
+}
+document.querySelectorAll('.nav-item').forEach(n=>n.addEventListener('click',()=>{
+  document.querySelectorAll('.nav-item').forEach(x=>x.classList.remove('on'));
+  n.classList.add('on'); render(n.dataset.pane);
+}));
+
+/* 主题切换 */
+const root=document.documentElement;
+document.getElementById('themeToggle').addEventListener('click',()=>{
+  const cur=root.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+  root.setAttribute('data-theme',cur==='dark'?'light':'dark');
+});
+
+render('decide');
+</script>

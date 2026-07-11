@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
-    <title>agentOS Cockpit</title>
+    <title>agentOS · Fable Operator</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
@@ -14,28 +14,30 @@
         <span class="brand-mark">A/OS</span>
         <div>
           <strong>agentOS</strong>
-          <small>human command layer</small>
+          <small>Fable workflow operator</small>
         </div>
       </div>
       <nav class="rail-nav" aria-label="Cockpit sections">
-        <button class="nav-item active" data-view="today"><span>01</span>今日</button>
-        <button class="nav-item" data-view="orchestrate"><span>02</span>编排</button>
-        <button class="nav-item" data-view="observe"><span>03</span>观测</button>
-        <button class="nav-item" data-view="assets"><span>04</span>资产</button>
-        <button class="nav-item" data-view="harvest"><span>05</span>复盘</button>
+        <button class="nav-item active" data-view="operator"><span>01</span>操作台</button>
+        <button class="nav-item" data-view="today"><span>02</span>收件箱</button>
+        <button class="nav-item" data-view="orchestrate"><span>03</span>计划</button>
+        <button class="nav-item" data-view="observe"><span>04</span>现场</button>
+        <button class="nav-item" data-view="assets"><span>05</span>资产</button>
+        <button class="nav-item" data-view="harvest"><span>06</span>复盘</button>
+        <button class="nav-item" data-view="knowledge"><span>07</span>知识</button>
       </nav>
       <div class="rail-status">
         <div><i id="panelDot" class="status-dot"></i><span id="panelStatus">read BFF</span></div>
         <div><i id="executorDot" class="status-dot"></i><span id="executorStatus">write sidecar</span></div>
-        <small>loopback only · two-process boundary</small>
+        <small>loopback core · authenticated tunnel ready</small>
       </div>
     </aside>
 
     <main class="workspace">
       <header class="command-bar">
         <div>
-          <p class="kicker">ONE OPERATOR / MANY AGENTS / VISIBLE WORK</p>
-          <h1 id="pageTitle">今日驾驶舱</h1>
+          <p class="kicker">TEMPLATE → TASK GRAPH → LIVE SESSIONS → HUMAN GATES</p>
+          <h1 id="pageTitle">Fable 操作台</h1>
         </div>
         <div class="command-metrics">
           <span id="attentionMetric">待拍板 —</span>
@@ -44,7 +46,58 @@
         </div>
       </header>
 
-      <section id="view-today" class="view active" aria-labelledby="todayTitle">
+      <section id="view-operator" class="view active" aria-labelledby="operatorTitle">
+        <div class="operator-masthead">
+          <div>
+            <p class="section-index">01 / RUN THE GRAPH</p>
+            <h2 id="operatorTitle">选一套打法，<br /><em>把真 agent 放出去。</em></h2>
+          </div>
+          <p>这里的每个节点都绑定 Claude 或 Codex 真 session。点进节点看它正在说什么、调用什么、是否在等你；不是进程状态墙。</p>
+        </div>
+        <div class="operator-layout">
+          <form id="operatorRunForm" class="surface operator-launcher">
+            <div class="panel-heading"><strong>工作流模板</strong><small id="operatorAliasVersion">loading aliases</small></div>
+            <label for="operatorTemplateSelect">打法</label>
+            <select id="operatorTemplateSelect" aria-label="Fable workflow template"></select>
+            <p id="operatorTemplateDescription" class="operator-template-note">加载版本化模板…</p>
+            <label for="operatorSubjectInput">本次目标</label>
+            <textarea id="operatorSubjectInput" rows="4" maxlength="4000" placeholder="要深挖、审查或 loop 到收敛的目标"></textarea>
+            <label for="operatorLanesInput">并行角度 · 每行一路</label>
+            <textarea id="operatorLanesInput" rows="5" placeholder="官方一手资料&#10;开源实现与代码证据&#10;社区反例与失败模式"></textarea>
+            <div class="operator-knobs">
+              <label>生成路数<input id="operatorLaneCount" type="number" min="1" max="8" value="3" /></label>
+              <label>同时并发<input id="operatorConcurrency" type="number" min="1" max="4" value="3" /></label>
+              <label>单路失败<select id="operatorLaneError"><option value="continue">留证继续</option><option value="terminate">整图停止</option><option value="drop">只留成功路</option></select></label>
+            </div>
+            <label for="operatorProjectRoot">目标项目根</label>
+            <input id="operatorProjectRoot" value="/path/to/agentos-visual-os" />
+            <label class="seal-option operator-approve"><input id="operatorApprovePlan" type="checkbox" /> 我已审阅模板参数：固化 plan vN 并立即前台执行</label>
+            <button type="submit" class="primary-action operator-run-button">渲染任务图 <span>↗</span></button>
+            <small class="operator-boundary">`max_lanes` 限生成；`concurrency` 限同时跑。两道阀独立，模板禁止并行改同一产物。</small>
+          </form>
+          <section class="surface operator-graph-stage">
+            <div class="panel-heading">
+              <div><span class="signal live"></span><strong>任务图 · 节点即 session</strong></div>
+              <select id="operatorRunSelect" aria-label="Select operator run"><option value="">选择一次模板 run</option></select>
+            </div>
+            <div id="operatorRunMeta" class="operator-run-meta"></div>
+            <div id="operatorDag" class="dag-board operator-dag"></div>
+            <div id="operatorGateDeck" class="operator-gate-deck"></div>
+          </section>
+          <aside class="operator-session-well">
+            <div class="operator-session-head">
+              <span class="eyebrow">LIVE SESSION</span>
+              <strong id="operatorSessionTitle">点一个节点下钻</strong>
+              <small id="operatorSessionIdentity">provider / session id</small>
+            </div>
+            <div id="operatorSessionEvents" class="operator-session-events">
+              <div class="empty-block">不是状态点：节点启动后，这里会出现结构化 text/tool/usage 事件和真实 session id。</div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="view-today" class="view" aria-labelledby="todayTitle">
         <div class="hero-grid">
           <article class="hero-copy">
             <p class="section-index">01 / DECIDE</p>
@@ -60,6 +113,12 @@
             <div id="attentionList" class="stack-list"></div>
           </article>
         </div>
+
+        <article class="mobile-strip surface">
+          <div><span class="eyebrow">PHONE LINK</span><strong id="remoteAccessStatus">本机模式</strong><small id="remoteAccessDetail">Tailscale 尚未配置</small></div>
+          <div><span class="eyebrow">PUSH</span><strong id="notificationStatus">未启用</strong><small id="notificationDetail">gate / crash / completed</small></div>
+          <div><span class="eyebrow">WORKFLOW CAPACITY</span><strong id="capacityStatus">—</strong><small id="capacityDetail">排队与在跑分开显示</small></div>
+        </article>
 
         <div class="split-grid today-lower">
           <article class="surface">
@@ -86,6 +145,16 @@
           <form id="goalForm" class="surface goal-composer">
             <label for="goalInput">目标</label>
             <textarea id="goalInput" rows="6" maxlength="32768" placeholder="例如：调研三种本机 agent 执行通道，给出有证据的选型并独立复核"></textarea>
+            <div class="coach-row">
+              <select id="promptTemplateSelect" aria-label="Prompt template">
+                <option value="">选择 prompt 模板</option>
+                <option value="research">证据型调研</option>
+                <option value="review">对抗审查</option>
+                <option value="implement">可验收实现</option>
+              </select>
+              <button id="coachGoalButton" type="button" class="secondary-action">帮我补全，不执行</button>
+            </div>
+            <p id="coachHint" class="coach-hint">先补全交付、证据门和边界；调研类会提醒 research-cognition。</p>
             <label for="projectRootInput">目标项目根</label>
             <input id="projectRootInput" value="/path/to/agentos-visual-os" />
             <div class="form-foot">
@@ -156,6 +225,46 @@
         <article class="surface trellis-strip"><div class="panel-heading"><strong>Trellis 烂尾区</strong><small id="assetLimitations"></small></div><div id="trellisList" class="ledger-list"></div></article>
       </section>
 
+      <section id="view-knowledge" class="view" aria-labelledby="knowledgeTitle">
+        <div class="view-intro compact">
+          <p class="section-index">06 / SEARCH + GOVERN</p>
+          <h2 id="knowledgeTitle">先查已有，<em>再治堆积。</em></h2>
+          <p>LLMwiki 走现成 QMD；项目文档体检只读。归档候选只生成带不可逆 gate 的 goal，不在这里移动文件。</p>
+        </div>
+        <div class="knowledge-grid">
+          <article class="surface knowledge-search">
+            <div class="panel-heading"><strong>LLMwiki 检索</strong><small>qmd · bounded result</small></div>
+            <form id="wikiSearchForm" class="inline-form">
+              <input id="wikiQueryInput" placeholder="例如：AgentOS 的 gate 契约是什么" />
+              <button type="submit" class="primary-action small">查 wiki</button>
+            </form>
+            <div id="wikiSearchResults" class="knowledge-results"></div>
+          </article>
+          <article class="surface knowledge-search">
+            <div class="panel-heading"><strong>问项目文档</strong><small>explicit isolated QMD index</small></div>
+            <form id="projectSearchForm" class="stack-form">
+              <input id="documentSearchRoot" value="/path/to/demo-project" aria-label="Document project root" />
+              <div class="project-index-control">
+                <div><strong id="documentIndexStatus">语义索引未检查</strong><small id="documentIndexDetail">只在明确点击后构建；项目文件只读</small></div>
+                <button id="buildDocumentIndexButton" type="button" class="secondary-action">构建 / 更新语义索引</button>
+              </div>
+              <div class="inline-form"><input id="documentQueryInput" placeholder="例如：部署流程的 SSOT 在哪" /><button type="submit" class="secondary-action">搜索</button></div>
+            </form>
+            <div id="documentSearchResults" class="knowledge-results"></div>
+          </article>
+        </div>
+        <article class="surface document-governance">
+          <div class="panel-heading"><strong>文档分层体检</strong><small>SSOT / formal / process / stale / archived</small></div>
+          <form id="documentAuditForm" class="inline-form wide">
+            <input id="documentAuditRoot" value="/path/to/demo-project" />
+            <button type="submit" class="primary-action small">只读体检</button>
+          </form>
+          <div id="documentAuditSummary" class="document-summary"></div>
+          <div id="documentCandidates" class="document-candidates"></div>
+          <button id="createArchiveProposalButton" type="button" class="danger-outline" disabled>把勾选项变成待批准归档 goal</button>
+        </article>
+      </section>
+
       <section id="view-harvest" class="view" aria-labelledby="harvestTitle">
         <div class="view-intro compact">
           <p class="section-index">05 / FILE + LEARN</p>
@@ -166,6 +275,7 @@
           <form id="sealForm" class="surface seal-form">
             <div class="panel-heading"><strong>封存并回流</strong><small>写项目 memory card · 不改全局 hook</small></div>
             <label class="seal-option"><input id="writeMemoryCardInput" type="checkbox" checked /> 把复盘摘要写成可召回的项目 memory card</label>
+            <label class="seal-option"><input id="stageWikiProposalInput" type="checkbox" /> 同时提议到 LLMwiki raw-staging（仍需人工 review）</label>
             <input id="memoryPathInput" placeholder="仅指针模式的 memory .md 路径（可选）" />
             <input id="wikiPathsInput" placeholder="wiki 路径，逗号分隔（可选）" />
             <input id="trellisKeyInput" placeholder="trellis mem key（可选）" />

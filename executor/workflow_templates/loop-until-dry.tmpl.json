@@ -1,0 +1,33 @@
+{
+  "template_id": "loop-until-dry",
+  "label": "Loop Until Dry",
+  "description": "每轮一张固定 DAG，由确定性 controller 根据 completeness artifact 决定是否起下一轮。",
+  "template_version": "1.0.0",
+  "min_engine_version": "plan-graph-v0.3.1",
+  "kind": "bounded-loop-round",
+  "safety": {
+    "max_rounds": 8,
+    "max_concurrency": 1,
+    "dry_rounds_required_max": 3,
+    "forbid_parallel_writes": true
+  },
+  "defaults": {
+    "max_rounds": 5,
+    "dry_rounds_required": 2,
+    "round_number": 1,
+    "concurrency": 1,
+    "token_budget": 100000,
+    "node_timeout_s": 1200,
+    "prior_artifacts": []
+  },
+  "graph": {
+    "worker_role": "research_worker",
+    "worker_objective": "对《{{objective}}》执行第 {{round_number}} 轮深挖，只寻找相对既有产物真正新增的证据、反例或缺口。",
+    "worker_success": "列出新增项及证据；没有新增时明确写 NO_NEW_FINDINGS，禁止换句话重复旧结论。",
+    "decision_role": "synthesizer",
+    "decision_objective": "比较本轮与 prior artifacts，输出严格 JSON：new_findings_count、dry、reason、next_focus。",
+    "decision_success": "dry 只由可核验的新增项数量决定；不得由模型自行决定超过 max_rounds。",
+    "critic_role": "critic",
+    "critic_objective": "核验 completeness JSON 是否与本轮证据一致；首行必须 PASS 或 FAIL。"
+  }
+}

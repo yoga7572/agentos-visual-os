@@ -10,7 +10,7 @@ import pytest
 
 from executor.config import ExecutorConfig
 from executor.io import atomic_write_json, read_json, utc_now
-from executor.reaper import process_identity
+from executor.reaper import process_birth_marker, process_identity
 from executor.service import ExecutorService
 
 
@@ -127,6 +127,26 @@ def test_reaper_recovers_sidecar_restart_orphan_process_group(tmp_path):
         assert durable["node_status"]["root"] == "pending"
     finally:
         _cleanup(process)
+
+
+def test_reaper_keeps_job_owned_by_live_external_cli(tmp_path):
+    service, project = _service(tmp_path)
+    goal_id, goal_dir, _run_root = _ledger(service, project)
+    manager = _sleep_process()
+    worker = _sleep_process()
+    try:
+        _write_job(goal_id, goal_dir, worker, owner=manager.pid)
+        job = read_json(goal_dir / "codex-job.json")
+        job["executor_birth_marker"] = process_birth_marker(manager.pid)
+        atomic_write_json(goal_dir / "codex-job.json", job)
+
+        assert service.reaper.scan_once() == []
+        assert manager.poll() is None
+        assert worker.poll() is None
+        assert read_json(goal_dir / "codex-job.json")["state"] == "running"
+    finally:
+        _cleanup(worker)
+        _cleanup(manager)
 
 
 def test_reaper_quarantines_identity_mismatch_without_killing(tmp_path):

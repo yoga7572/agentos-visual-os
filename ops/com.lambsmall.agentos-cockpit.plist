@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.lambsmall.agentos-cockpit</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/you/Library/Application Support/agentOS/cockpit/cockpit.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/Users/you/Library/Application Support/agentOS/cockpit</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>AGENTOS_ENV_FILE</key>
+    <string>/Users/you/.agentos/cockpit.env</string>
+    <key>AGENTOS_PLATFORM_ROOT</key>
+    <string>/Users/you/.agentos/platform</string>
+    <key>AGENTOS_ENGINE_ROOT</key>
+    <string>/Users/you/Library/Application Support/agentOS/cockpit/engine</string>
+    <key>AGENTOS_RUNS_ROOTS</key>
+    <string>/Users/you/Library/Application Support/agentOS/cockpit/engine:/Users/you/.agentos/platform</string>
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/you/.agentos/logs/cockpit.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/.agentos/logs/cockpit.err.log</string>
+</dict>
+</plist>

@@ -58,13 +58,32 @@ def _title_ngrams(value: str) -> set[str]:
 
 
 class GoalStore:
-    def __init__(self, config: ExecutorConfig) -> None:
+    def __init__(self, config: ExecutorConfig, *, knowledge: Any | None = None) -> None:
         self.config = config
+        self.knowledge = knowledge
         self.root = config.data_root
         self.goals_root = self.root / "goals"
         self.audit_root = self.root / "audit"
         self.index_path = self.root / "index" / "goals.json"
         self.goals_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def _wiki_context(self, query: str) -> dict[str, Any]:
+        unavailable = {"status": "unavailable", "mode": "disabled", "results": []}
+        if not self.config.wiki_goal_context_enabled or self.knowledge is None:
+            return unavailable
+        try:
+            status = self.knowledge.status()
+            if not status.get("qmd_available") or not status.get("vault_available"):
+                return {**unavailable, "mode": "qmd-or-vault-unavailable"}
+            result = self.knowledge.search_wiki(query, limit=3, timeout_s=8)
+        except (OSError, ValueError):
+            return {**unavailable, "mode": "search-failed"}
+        return {
+            "status": "ready",
+            "mode": result.get("mode", "unknown"),
+            "collection": result.get("collection"),
+            "results": list(result.get("results") or [])[:3],
+        }
 
     def goal_dir(self, goal_id: str) -> Path:
         goal_id = _safe_goal_id(goal_id)
@@ -107,6 +126,7 @@ class GoalStore:
         goal_dir = self.goal_dir(goal_id)
         redacted = redact_string(raw_goal.strip())
         envelope = classify_goal(redacted)
+        envelope["wiki_context"] = self._wiki_context(redacted)
         target_grams = _title_ngrams(redacted)
         candidates = []
         try:
@@ -234,6 +254,7 @@ class GoalStore:
         node_status = durable.get("node_status") if isinstance(durable.get("node_status"), dict) else {}
         counts = {name: sum(1 for value in node_status.values() if value == name) for name in ("pending", "running", "done", "failed", "skipped")}
         next_action = durable.get("next_action") if isinstance(durable.get("next_action"), dict) else {}
+        last_error = durable.get("last_error") if isinstance(durable.get("last_error"), dict) else None
         return {
             "state": state,
             "effective_state": effective,
@@ -248,7 +269,14 @@ class GoalStore:
             "node_counts": counts,
             "node_status": node_status,
             "codex_threads": durable.get("codex_threads") if isinstance(durable.get("codex_threads"), dict) else {},
+            "provider_sessions": durable.get("provider_sessions") if isinstance(durable.get("provider_sessions"), dict) else {},
             "token_usage": durable.get("token_usage") if isinstance(durable.get("token_usage"), dict) else {},
+            "last_error": {
+                "at": last_error.get("at"),
+                "node_id": last_error.get("node_id"),
+                "class": last_error.get("class"),
+                "return_code": last_error.get("return_code"),
+            } if last_error else None,
             "next_action": {"kind": next_action.get("kind"), "reason": next_action.get("reason")},
             "run_root": str(run_root),
             "execution_evidence": "durable+platform-state" if goal.get("state") == "RUNNING" else "compile-ledger-only" if state == "running" else "durable",
@@ -308,7 +336,9 @@ class GoalStore:
                 raise ValueError("goal is not waiting for clarification")
             combined = f"{goal['redacted_title']}；补充：{redact_string(answer.strip())}"
             envelope = classify_goal(combined)
-            envelope["candidates"] = read_json(goal_dir / "envelope.json").get("candidates", [])
+            previous_envelope = read_json(goal_dir / "envelope.json")
+            envelope["candidates"] = previous_envelope.get("candidates", [])
+            envelope["wiki_context"] = self._wiki_context(combined)
             if envelope["open_questions"]:
                 raise ValueError("clarification is still insufficient")
             project = Path(goal["project_root"])

@@ -1,0 +1,14 @@
+{
+  "schema_version": "agentos.remote-trigger-preset.v1",
+  "name": "AgentOS · Deep Research",
+  "description": "Phone-triggered, foreground Fable template run. Requires user review and RemoteTrigger account activation.",
+  "command": "/path/to/agentos-visual-os/ops/remote-trigger-run.sh",
+  "environment": {
+    "AGENTOS_REMOTE_TRIGGER_APPROVED": "YES",
+    "AGENTOS_TEMPLATE_ID": "deep-research",
+    "AGENTOS_PROJECT_ROOT": "/path/to/agentos-visual-os",
+    "AGENTOS_PARAMETERS_JSON": "{\"topic\":\"REPLACE_WITH_REVIEWED_TOPIC\",\"n_lanes\":3,\"concurrency\":3,\"lane_angles\":[\"official sources\",\"open-source implementation\",\"counterevidence\"]}"
+  },
+  "activation": "user-must-create-and-test-trigger",
+  "secrets": "none-in-preset"
+}

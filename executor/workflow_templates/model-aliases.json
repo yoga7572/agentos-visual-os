@@ -1,0 +1,40 @@
+{
+  "alias_version": "2026-07-11.1",
+  "aliases": {
+    "research_worker": {
+      "provider": "claude",
+      "plan_model": "sonnet",
+      "runtime_model": "sonnet",
+      "effort": "medium",
+      "tools_profile": "research-readonly"
+    },
+    "synthesizer": {
+      "provider": "claude",
+      "plan_model": "opus",
+      "runtime_model": "opus",
+      "effort": "high",
+      "tools_profile": "artifact-readonly"
+    },
+    "reviewer_claude": {
+      "provider": "claude",
+      "plan_model": "opus",
+      "runtime_model": "opus",
+      "effort": "high",
+      "tools_profile": "review-readonly"
+    },
+    "reviewer_codex": {
+      "provider": "codex",
+      "plan_model": "opus",
+      "runtime_model": null,
+      "effort": "high",
+      "tools_profile": "review-readonly"
+    },
+    "critic": {
+      "provider": "codex",
+      "plan_model": "opus",
+      "runtime_model": null,
+      "effort": "high",
+      "tools_profile": "review-readonly"
+    }
+  }
+}

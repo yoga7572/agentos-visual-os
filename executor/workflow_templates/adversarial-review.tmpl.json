@@ -1,0 +1,33 @@
+{
+  "template_id": "adversarial-review",
+  "label": "异构对抗审",
+  "description": "只读多维审查，Claude/Codex 独立判断，综合层保留分歧。",
+  "template_version": "1.0.0",
+  "min_engine_version": "plan-graph-v0.3.1",
+  "kind": "fanout",
+  "safety": {
+    "fanout_scope": "read-only-review",
+    "max_lanes": 8,
+    "max_concurrency": 4,
+    "allowed_lane_error": ["terminate", "continue", "drop"],
+    "forbid_parallel_writes": true
+  },
+  "defaults": {
+    "n_lanes": 3,
+    "concurrency": 3,
+    "on_lane_error": "continue",
+    "token_budget": 100000,
+    "node_timeout_s": 900,
+    "lane_angles": ["行为回归与失败路径", "安全边界与越权输入", "测试缺口与证据真实性"]
+  },
+  "graph": {
+    "lane_roles": ["reviewer_claude", "reviewer_codex"],
+    "lane_objective": "对《{{target}}》做“{{lane_item}}”维度的独立只读审查；不要查看其他 reviewer 的结论。",
+    "lane_success": "按严重度给出可复现 finding、文件/行号或证据锚点；没有 finding 时写残余风险。",
+    "join_role": "synthesizer",
+    "join_objective": "机械归并《{{target}}》的独立审查结果，去重但不强行调和 Claude/Codex 分歧。",
+    "join_success": "逐项呈现共识、分歧、证据强弱和需要人拍板的争议，不替 reviewer 补造证据。",
+    "critic_role": "critic",
+    "critic_objective": "核验归并是否忠实保留 maker≠checker 分歧、是否遗漏高严重度 finding 或伪造共识。"
+  }
+}

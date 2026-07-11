@@ -11,27 +11,18 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from executor.service import ExecutorService
+from executor.remote import allowed_origins, client_is_trusted, execution_capacity, remote_access_status, trusted_write_networks
 from server.redact import redact_json
 
 
 PANEL_PORT = os.environ.get("AVOS_PORT", "6890")
 EXECUTOR_PORT = os.environ.get("AGENTOS_EXECUTOR_PORT", "6891")
-ALLOWED_ORIGINS = {
-    "http://127.0.0.1:6890",
-    "http://localhost:6890",
-    "http://127.0.0.1:6891",
-    "http://localhost:6891",
-    f"http://127.0.0.1:{PANEL_PORT}",
-    f"http://localhost:{PANEL_PORT}",
-    f"http://127.0.0.1:{EXECUTOR_PORT}",
-    f"http://localhost:{EXECUTOR_PORT}",
-}
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
@@ -105,6 +96,7 @@ class SealRequest(StrictRequest):
     wiki_page_paths: list[str] = Field(default_factory=list, max_length=20)
     retro_summary: str = Field(default="", max_length=2000)
     write_memory_card: bool = True
+    stage_wiki_proposal: bool = False
 
 
 class CapabilityActionRequest(StrictRequest):
@@ -114,8 +106,30 @@ class CapabilityActionRequest(StrictRequest):
     project_root: str | None = None
 
 
+class PromptCoachRequest(StrictRequest):
+    goal: str = Field(min_length=2, max_length=32768)
+
+
+class ArchiveProposalRequest(StrictRequest):
+    project_root: str = Field(min_length=1, max_length=4000)
+    relative_paths: list[str] = Field(min_length=1, max_length=200)
+
+
+class DocumentIndexRequest(StrictRequest):
+    project_root: str = Field(min_length=1, max_length=4000)
+
+
+class WorkflowRunRequest(StrictRequest):
+    template_id: str = Field(min_length=2, max_length=64)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    project_root: str = Field(min_length=1, max_length=4000)
+    approve_plan: bool = False
+
+
 def create_app(service: ExecutorService | None = None) -> FastAPI:
     executor = service or ExecutorService()
+    origins = allowed_origins(executor.config, panel_port=PANEL_PORT, executor_port=EXECUTOR_PORT)
+    write_networks = trusted_write_networks(executor.config)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -125,11 +139,11 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
         finally:
             executor.stop_background()
 
-    app = FastAPI(title="AgentOS Executor Sidecar", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="AgentOS Executor Sidecar", version="3.0.0", lifespan=lifespan)
     app.state.executor = executor
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=sorted(ALLOWED_ORIGINS),
+        allow_origins=sorted(origins),
         allow_methods=["GET", "POST", "PUT", "OPTIONS"],
         allow_headers=["Content-Type", "X-AgentOS-Intent"],
     )
@@ -138,10 +152,10 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
     async def write_boundary(request: Request, call_next):
         if request.method in MUTATING_METHODS:
             client_host = request.client.host if request.client else ""
-            if client_host not in {"127.0.0.1", "::1", "localhost", "testclient"}:
-                return JSONResponse({"detail": "executor accepts loopback writes only"}, status_code=403)
+            if not client_is_trusted(client_host, write_networks):
+                return JSONResponse({"detail": "executor accepts writes only from loopback or an explicitly trusted tunnel network"}, status_code=403)
             origin = request.headers.get("origin")
-            if origin and origin not in ALLOWED_ORIGINS:
+            if origin and origin not in origins:
                 return JSONResponse({"detail": "origin is not allowed"}, status_code=403)
             if request.headers.get("x-agentos-intent") != "cockpit-v1":
                 return JSONResponse({"detail": "missing write-intent header"}, status_code=403)
@@ -160,13 +174,14 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
     @app.get("/health")
     def health():
         codex_channel = executor.codex_jobs.channel_status()
-        claude_channel = executor.jobs.auto_status()
+        auto_channel = executor.jobs.auto_status()
+        claude_channel = executor.codex_jobs.claude_channel_status()
         return payload(
             {
                 "status": "ok",
                 "write_root": str(executor.config.data_root),
                 "auto_channel_enabled": executor.config.auto_channel_enabled,
-                "auto_channel": claude_channel,
+                "auto_channel": auto_channel,
                 "codex_channel_enabled": executor.config.codex_channel_enabled,
                 "codex_channel": codex_channel,
                 "execution_channels": {"codex": codex_channel, "claude": claude_channel},
@@ -174,6 +189,11 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
                 "reaper": executor.reaper.status(),
                 "launchd_observer": executor.launchd_observer.status(),
                 "memory_writer": executor.memory.status(),
+                "wiki_staging": executor.wiki_staging.status(),
+                "knowledge": executor.knowledge.status(),
+                "notifications": executor.notifications.status(),
+                "remote_access": remote_access_status(executor.config),
+                "execution_capacity": execution_capacity(),
                 "engine_available": executor.config.compiler_path.is_file(),
                 "boundary": "separate-process-sidecar",
             }
@@ -268,7 +288,15 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
     def seal(goal_id: str, body: SealRequest):
         values = body.model_dump()
         write_memory_card = values.pop("write_memory_card")
-        return payload(executor.seal(goal_id, values, write_memory_card=write_memory_card))
+        stage_wiki_proposal = values.pop("stage_wiki_proposal")
+        return payload(
+            executor.seal(
+                goal_id,
+                values,
+                write_memory_card=write_memory_card,
+                stage_wiki_proposal=stage_wiki_proposal,
+            )
+        )
 
     @app.post("/api/goals/{goal_id}/archive")
     def archive(goal_id: str):
@@ -324,6 +352,72 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
                 project_root=body.project_root,
             )
         )
+
+    @app.get("/api/operator/templates")
+    def operator_templates():
+        return payload(executor.operator.catalog())
+
+    @app.post("/api/operator/runs")
+    def operator_run(body: WorkflowRunRequest):
+        return payload(
+            executor.operator.create_run(
+                template_id=body.template_id,
+                parameters=body.parameters,
+                project_root=body.project_root,
+                approve_plan=body.approve_plan,
+            )
+        )
+
+    @app.get("/api/operator/runs")
+    def operator_runs():
+        return payload(executor.operator.list_runs())
+
+    @app.get("/api/operator/runs/{goal_id}")
+    def operator_run_metadata(goal_id: str):
+        value = executor.operator.metadata(goal_id)
+        if value is None:
+            raise ValueError("goal is not an operator template run")
+        return payload(value)
+
+    @app.get("/api/operator/runs/{goal_id}/nodes/{node_id}/session")
+    def operator_node_session(goal_id: str, node_id: str, limit: int = Query(300, ge=1, le=1000)):
+        return payload(executor.operator.node_events(goal_id, node_id, limit=limit))
+
+    @app.get("/api/knowledge/search")
+    def knowledge_search(q: str = Query(..., min_length=2, max_length=500), limit: int = Query(8, ge=1, le=20)):
+        return payload(executor.knowledge.search_wiki(q, limit=limit))
+
+    @app.get("/api/documents/audit")
+    def document_audit(project_root: str = Query(..., min_length=1, max_length=4000)):
+        return payload(executor.documents.audit(project_root))
+
+    @app.get("/api/documents/search")
+    def document_search(
+        project_root: str = Query(..., min_length=1, max_length=4000),
+        q: str = Query(..., min_length=2, max_length=500),
+        limit: int = Query(12, ge=1, le=30),
+    ):
+        return payload(executor.documents.search(project_root, q, limit=limit))
+
+    @app.get("/api/documents/index-status")
+    def document_index_status(project_root: str = Query(..., min_length=1, max_length=4000)):
+        return payload(executor.documents.index_status(project_root))
+
+    @app.post("/api/documents/index")
+    def document_index(body: DocumentIndexRequest):
+        return payload(executor.documents.start_index(body.project_root))
+
+    @app.post("/api/documents/archive-proposal")
+    def document_archive_proposal(body: ArchiveProposalRequest):
+        return payload(executor.documents.create_archive_proposal(body.project_root, body.relative_paths))
+
+    @app.get("/api/prompt/templates")
+    def prompt_templates():
+        return payload(executor.prompt_coach.templates())
+
+    @app.post("/api/prompt/coach")
+    def prompt_coach(body: PromptCoachRequest):
+        return payload(executor.prompt_coach.coach(body.goal))
 
     return app
 

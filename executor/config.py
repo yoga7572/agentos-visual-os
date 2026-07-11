@@ -8,10 +8,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AGENTOS_ROOT = Path.home() / "agentos-engine"
 DEFAULT_ALLOWED_PROJECT_ROOTS = (Path.home() / "projects", Path.home() / "workspace")
+DEFAULT_WIKI_ROOT = Path.home() / "LLMwiki"
+DEFAULT_RECLAUDE_BIN = Path.home() / ".local/bin/reclaude"
+DEFAULT_RECLAUDE_CA = Path.home() / ".reclaude/ca.pem"
+DEFAULT_RECLAUDE_STATE = Path.home() / ".reclaude/state.json"
 
 
 def _enabled(value: str | None) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "enabled"}
+
+
+def _csv(value: str | None) -> tuple[str, ...]:
+    return tuple(part.strip() for part in str(value or "").split(",") if part.strip())
 
 
 @dataclass(frozen=True)
@@ -20,7 +28,10 @@ class ExecutorConfig:
     agentos_root: Path = DEFAULT_AGENTOS_ROOT
     allowed_project_roots: tuple[Path, ...] = DEFAULT_ALLOWED_PROJECT_ROOTS
     auto_channel_enabled: bool = False
-    claude_bin: str = "claude"
+    claude_bin: str = str(DEFAULT_RECLAUDE_BIN)
+    reclaude_ca_path: Path = DEFAULT_RECLAUDE_CA
+    reclaude_state_path: Path = DEFAULT_RECLAUDE_STATE
+    claude_probe_timeout_s: float = 30.0
     codex_channel_enabled: bool = True
     codex_bin: str = "codex"
     codex_sandbox: str = "workspace-write"
@@ -32,6 +43,19 @@ class ExecutorConfig:
     reaper_term_grace_s: float = 2.0
     memory_write_enabled: bool = True
     memory_root: Path | None = None
+    public_url: str | None = None
+    public_origins: tuple[str, ...] = ()
+    trusted_write_networks: tuple[str, ...] = ("127.0.0.0/8", "::1/128")
+    ntfy_url: str | None = None
+    notification_interval_s: float = 5.0
+    qmd_bin: str = "qmd"
+    wiki_collection: str = "llmwiki"
+    wiki_vault_root: Path = DEFAULT_WIKI_ROOT
+    wiki_staging_root: Path | None = None
+    wiki_goal_context_enabled: bool = False
+    document_scan_limit: int = 5000
+    document_index_timeout_s: float = 1200.0
+    document_index_max_bytes: int = 256 * 1024 * 1024
     launchd_observer_enabled: bool = True
     launchd_observer_interval_s: float = 60.0
     launchd_probe_timeout_s: float = 1.0
@@ -53,7 +77,10 @@ class ExecutorConfig:
             agentos_root=Path(os.environ.get("AGENTOS_ENGINE_ROOT", DEFAULT_AGENTOS_ROOT)).expanduser(),
             allowed_project_roots=roots,
             auto_channel_enabled=_enabled(os.environ.get("AGENTOS_AUTO_CHANNEL")),
-            claude_bin=os.environ.get("AGENTOS_CLAUDE_BIN", "claude"),
+            claude_bin=os.environ.get("AGENTOS_CLAUDE_BIN", str(DEFAULT_RECLAUDE_BIN)),
+            reclaude_ca_path=Path(os.environ.get("AGENTOS_RECLAUDE_CA", DEFAULT_RECLAUDE_CA)).expanduser(),
+            reclaude_state_path=Path(os.environ.get("AGENTOS_RECLAUDE_STATE", DEFAULT_RECLAUDE_STATE)).expanduser(),
+            claude_probe_timeout_s=float(os.environ.get("AGENTOS_CLAUDE_PROBE_TIMEOUT_S", "30")),
             codex_channel_enabled=not os.environ.get("AGENTOS_CODEX_CHANNEL")
             or _enabled(os.environ.get("AGENTOS_CODEX_CHANNEL")),
             codex_bin=os.environ.get("AGENTOS_CODEX_BIN", "codex"),
@@ -66,6 +93,20 @@ class ExecutorConfig:
             reaper_term_grace_s=float(os.environ.get("AGENTOS_REAPER_TERM_GRACE_S", "2")),
             memory_write_enabled=not os.environ.get("AGENTOS_MEMORY_WRITE") or _enabled(os.environ.get("AGENTOS_MEMORY_WRITE")),
             memory_root=Path(os.environ["AGENTOS_MEMORY_ROOT"]).expanduser() if os.environ.get("AGENTOS_MEMORY_ROOT") else None,
+            public_url=os.environ.get("AGENTOS_PUBLIC_URL") or None,
+            public_origins=_csv(os.environ.get("AGENTOS_PUBLIC_ORIGINS")),
+            trusted_write_networks=_csv(os.environ.get("AGENTOS_TRUSTED_WRITE_NETWORKS")) or ("127.0.0.0/8", "::1/128"),
+            ntfy_url=os.environ.get("AGENTOS_NTFY_URL") or None,
+            notification_interval_s=float(os.environ.get("AGENTOS_NOTIFICATION_INTERVAL_S", "5")),
+            qmd_bin=os.environ.get("AGENTOS_QMD_BIN", "qmd"),
+            wiki_collection=os.environ.get("AGENTOS_WIKI_COLLECTION", "llmwiki"),
+            wiki_vault_root=Path(os.environ.get("AGENTOS_WIKI_ROOT", DEFAULT_WIKI_ROOT)).expanduser(),
+            wiki_staging_root=Path(os.environ["AGENTOS_WIKI_STAGING_ROOT"]).expanduser() if os.environ.get("AGENTOS_WIKI_STAGING_ROOT") else None,
+            wiki_goal_context_enabled=not os.environ.get("AGENTOS_WIKI_GOAL_CONTEXT")
+            or _enabled(os.environ.get("AGENTOS_WIKI_GOAL_CONTEXT")),
+            document_scan_limit=int(os.environ.get("AGENTOS_DOCUMENT_SCAN_LIMIT", "5000")),
+            document_index_timeout_s=float(os.environ.get("AGENTOS_DOCUMENT_INDEX_TIMEOUT_S", "1200")),
+            document_index_max_bytes=int(os.environ.get("AGENTOS_DOCUMENT_INDEX_MAX_BYTES", str(256 * 1024 * 1024))),
             launchd_observer_enabled=not os.environ.get("AGENTOS_LAUNCHD_OBSERVER") or _enabled(os.environ.get("AGENTOS_LAUNCHD_OBSERVER")),
             launchd_observer_interval_s=float(os.environ.get("AGENTOS_LAUNCHD_OBSERVER_INTERVAL_S", "60")),
             launchd_probe_timeout_s=float(os.environ.get("AGENTOS_LAUNCHD_PROBE_TIMEOUT_S", "1")),

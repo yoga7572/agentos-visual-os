@@ -9,37 +9,58 @@ from executor.assets import AssetInventory
 from executor.actions import ActionBridge
 from executor.codex_runner import CodexJobManager, gate_decision_approved
 from executor.config import ExecutorConfig
+from executor.documents import DocumentGovernance
 from executor.io import atomic_write_json, create_json_once, read_json, read_ndjson_tail, sha256_file, utc_now
+from executor.knowledge import KnowledgeService, WikiStagingWriter
 from executor.launchd import LaunchdObserver
 from executor.memory import MemoryCardWriter
+from executor.notifications import NotificationDispatcher
 from executor.plans import ID_RE, validate_plan_safety
+from executor.prompting import PromptCoach
 from executor.runner import JobManager
 from executor.reaper import ProcessReaper
 from executor.store import GoalStore
+from executor.workflows import WorkflowOperator
 from server.redact import redact_string
 
 
 class ExecutorService:
     def __init__(self, config: ExecutorConfig | None = None) -> None:
         self.config = config or ExecutorConfig.from_env()
-        self.store = GoalStore(self.config)
+        self.knowledge = KnowledgeService(self.config)
+        self.store = GoalStore(self.config, knowledge=self.knowledge)
         self.jobs = JobManager(self.config, self.store)
         self.codex_jobs = CodexJobManager(self.config, self.store)
         self.assets = AssetInventory(self.config, self.store)
         self.actions = ActionBridge(self.store, self.assets)
         self.memory = MemoryCardWriter(self.config)
+        self.wiki_staging = WikiStagingWriter(self.config)
+        self.documents = DocumentGovernance(self.config, self.store)
+        self.prompt_coach = PromptCoach()
+        self.operator = WorkflowOperator(self)
         self.reaper = ProcessReaper(self.config, self.store, self.codex_jobs)
         self.launchd_observer = LaunchdObserver(self.config)
+        self.notifications = NotificationDispatcher(self.config, self.store, self.gates)
 
     def start_background(self) -> None:
         self.reaper.start()
         self.launchd_observer.start()
+        self.notifications.start()
 
     def stop_background(self) -> None:
         self.reaper.stop()
         self.launchd_observer.stop()
+        self.notifications.stop()
+        self.documents.stop()
 
-    def seal(self, goal_id: str, pointers: dict[str, Any], *, write_memory_card: bool = True) -> dict[str, Any]:
+    def seal(
+        self,
+        goal_id: str,
+        pointers: dict[str, Any],
+        *,
+        write_memory_card: bool = True,
+        stage_wiki_proposal: bool = False,
+    ) -> dict[str, Any]:
         goal = self.store.get(goal_id)
         effective = (goal.get("runtime") or {}).get("effective_state") or goal.get("state")
         if goal.get("state") != "COMPLETED" and effective != "COMPLETED":
@@ -57,6 +78,19 @@ class ExecutorService:
                 action="memory.card_written",
                 artifact_path=Path(card["memory_md_path"]),
                 details={"backend": card["backend"], "memory_key": card["memory_key"]},
+            )
+        if stage_wiki_proposal:
+            proposal = self.wiki_staging.write(goal, str(pointers.get("retro_summary", "")))
+            wiki_paths = list(merged.get("wiki_page_paths") or [])[:19]
+            if proposal["path"] not in wiki_paths:
+                wiki_paths.append(proposal["path"])
+            merged["wiki_page_paths"] = wiki_paths
+            self.store.record_event(
+                goal_id,
+                actor="human",
+                action="wiki.raw_staging_proposed",
+                artifact_path=Path(proposal["path"]),
+                details={"mode": proposal["mode"], "formal_wiki_write": False},
             )
         return self.store.seal(goal_id, merged, automation=automation)
 
@@ -372,7 +406,7 @@ class ExecutorService:
             )
             durable_after["generation"] = int(durable_before.get("generation", 1)) + 1
             durable_after["execution_channel"] = durable_before.get("execution_channel")
-            for key in ("codex_threads", "token_usage", "started_at"):
+            for key in ("codex_threads", "provider_sessions", "token_usage", "started_at"):
                 if durable_before.get(key):
                     durable_after[key] = durable_before[key]
             atomic_write_json(durable_path, durable_after)

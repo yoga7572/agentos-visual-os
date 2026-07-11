@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from executor.config import ExecutorConfig
+from executor.document_archive import render_document_archive_report, run_document_archive_move
 from executor.io import append_ndjson, atomic_write_bytes, atomic_write_json, locked, read_json, sha256_file, utc_now
-from executor.reaper import process_identity
-from server.redact import redact_json
+from executor.reaper import process_birth_marker, process_identity
+from server.redact import redact_json, redact_string
 
 
 MAX_STREAM_BYTES = 64 * 1024 * 1024
@@ -66,7 +67,13 @@ def _codex_argv(
 
 
 def _project_codex_stream_line(line: str, stream: str, node_id: str) -> dict[str, Any]:
-    event: dict[str, Any] = {"ts": utc_now(), "stream": stream, "kind": "codex_runtime", "node_id": node_id}
+    event: dict[str, Any] = {
+        "ts": utc_now(),
+        "stream": stream,
+        "kind": "codex_runtime",
+        "provider": "codex",
+        "node_id": node_id,
+    }
     if stream != "stdout":
         event["kind"] = "codex_stderr"
         event["bytes"] = len(line.encode("utf-8"))
@@ -100,6 +107,127 @@ def _project_codex_stream_line(line: str, stream: str, node_id: str) -> dict[str
         if projected_usage:
             event["usage"] = projected_usage
     return redact_json(event)
+
+
+def _claude_node_argv(claude_bin: str, node: dict[str, Any], run_root: Path, *, read_only: bool) -> list[str]:
+    agent = node.get("agent") if isinstance(node.get("agent"), dict) else {}
+    argv = [
+        claude_bin,
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--permission-mode",
+        "dontAsk" if read_only else "acceptEdits",
+        "--name",
+        f"agentos-{str(node.get('id', 'node'))[:48]}",
+        "--add-dir",
+        str(run_root),
+    ]
+    model = agent.get("model")
+    if model in {"haiku", "sonnet", "opus", "fable"}:
+        argv.extend(["--model", str(model)])
+    effort = agent.get("effort")
+    if effort in {"low", "medium", "high", "xhigh", "max"}:
+        argv.extend(["--effort", str(effort)])
+    if read_only:
+        argv.extend(["--tools", "Read,Glob,Grep,WebSearch,WebFetch"])
+    return argv
+
+
+def _node_is_read_only(node: dict[str, Any]) -> bool:
+    brief = node.get("brief") if isinstance(node.get("brief"), dict) else {}
+    constraints = brief.get("constraints") if isinstance(brief.get("constraints"), list) else []
+    return any(
+        isinstance(item, str) and ("never edit source files" in item.lower() or "只读" in item)
+        for item in constraints
+    )
+
+
+def _last_json_object(text: str) -> dict[str, Any] | None:
+    decoder = json.JSONDecoder()
+    candidate: dict[str, Any] | None = None
+    offset = 0
+    while True:
+        start = text.find("{", offset)
+        if start < 0:
+            return candidate
+        try:
+            value, consumed = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            offset = start + 1
+            continue
+        if isinstance(value, dict):
+            candidate = value
+        offset = start + max(consumed, 1)
+
+
+def _project_claude_stream_line(line: str, stream: str, node_id: str) -> tuple[dict[str, Any], str | None]:
+    event: dict[str, Any] = {
+        "ts": utc_now(),
+        "stream": stream,
+        "kind": "claude_runtime",
+        "provider": "claude",
+        "node_id": node_id,
+    }
+    if stream != "stdout":
+        event["kind"] = "claude_stderr"
+        event["bytes"] = len(line.encode("utf-8"))
+        return event, None
+    try:
+        loaded = json.loads(line)
+    except json.JSONDecodeError:
+        event["kind"] = "claude_text"
+        event["bytes"] = len(line.encode("utf-8"))
+        return event, None
+    if not isinstance(loaded, dict):
+        return event, None
+    event["event_type"] = str(loaded.get("type", "unknown"))[:80]
+    if isinstance(loaded.get("subtype"), str):
+        event["subtype"] = loaded["subtype"][:80]
+    if isinstance(loaded.get("is_error"), bool):
+        event["is_error"] = loaded["is_error"]
+    if isinstance(loaded.get("terminal_reason"), str):
+        event["terminal_reason"] = loaded["terminal_reason"][:80]
+    if isinstance(loaded.get("api_error_status"), (int, str)):
+        event["api_error_status"] = loaded["api_error_status"]
+    if isinstance(loaded.get("session_id"), str):
+        event["session_id"] = loaded["session_id"][:160]
+    message = loaded.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), list):
+        tool_names = []
+        previews = []
+        for item in message["content"]:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "tool_use" and isinstance(item.get("name"), str):
+                tool_names.append(item["name"][:120])
+            if item.get("type") == "text" and isinstance(item.get("text"), str):
+                preview = re.sub(r"\s+", " ", item["text"]).strip()
+                if preview:
+                    previews.append(preview[:500])
+        if tool_names:
+            event["tool_names"] = tool_names[:20]
+        if previews:
+            event["text_preview"] = redact_string(" ".join(previews)[:800])
+    usage = loaded.get("usage")
+    if isinstance(usage, dict):
+        projected = {
+            key: value
+            for key, value in usage.items()
+            if key in {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"}
+            and isinstance(value, int)
+            and value >= 0
+        }
+        if projected:
+            event["usage"] = projected
+    final_result = loaded.get("result") if loaded.get("type") == "result" else None
+    if isinstance(final_result, str):
+        event["result_bytes"] = len(final_result.encode("utf-8"))
+    else:
+        final_result = None
+    return redact_json(event), final_result
 
 
 def _strict_schema(value: Any) -> Any:
@@ -210,15 +338,16 @@ def _critic_verdict(path: Path, output_format: str) -> str | None:
         if isinstance(value, dict):
             for key in ("verdict", "status", "result"):
                 candidate = value.get(key)
-                if isinstance(candidate, str) and candidate.strip().upper() in {"PASS", "FAIL"}:
-                    return candidate.strip().upper()
+                if isinstance(candidate, str) and candidate.strip() in {"PASS", "FAIL"}:
+                    return candidate.strip()
         return None
     try:
         text = path.read_text(encoding="utf-8", errors="replace")[:8192]
     except OSError:
         return None
-    match = re.search(r"(?im)^\s*(?:#{1,6}\s*)?(PASS|FAIL)\b", text)
-    return match.group(1).upper() if match else None
+    first_line = next((line.strip() for line in text.lstrip("\ufeff").splitlines() if line.strip()), "")
+    match = re.fullmatch(r"(?:#{1,6}\s*)?(PASS|FAIL)", first_line)
+    return match.group(1) if match else None
 
 
 def gate_decision_approved(value: Any) -> bool:
@@ -235,10 +364,13 @@ class CodexJobManager:
         self._lock_fds: dict[str, int] = {}
         self._paused: set[str] = set()
         self._stop_requested: set[str] = set()
+        self._event_seq: dict[tuple[str, str], int] = {}
         self._mutex = threading.RLock()
         self._auth_mutex = threading.Lock()
         self._auth_cache: dict[str, Any] | None = None
         self._auth_checked_at = 0.0
+        self._claude_cache: dict[str, Any] | None = None
+        self._claude_checked_at = 0.0
 
     def channel_status(self, *, force: bool = False) -> dict[str, Any]:
         enabled = self.config.codex_channel_enabled
@@ -283,6 +415,91 @@ class CodexJobManager:
             self._auth_checked_at = now
             return dict(result)
 
+    def _uses_reclaude(self) -> bool:
+        return Path(self.config.claude_bin).name == "reclaude"
+
+    def _claude_env(self) -> dict[str, str]:
+        environment = dict(os.environ)
+        if self._uses_reclaude():
+            environment["NODE_EXTRA_CA_CERTS"] = str(self.config.reclaude_ca_path)
+        return environment
+
+    def _reclaude_runtime_status(self) -> dict[str, Any]:
+        ca_path = self.config.reclaude_ca_path
+        state_path = self.config.reclaude_state_path
+        if ca_path.is_symlink() or not ca_path.is_file():
+            return {"ready": False, "reason": "reclaude_ca_unavailable"}
+        if state_path.is_symlink() or not state_path.is_file():
+            return {"ready": False, "reason": "reclaude_state_unavailable"}
+        try:
+            state = read_json(state_path, max_bytes=256 * 1024)
+        except (OSError, ValueError):
+            return {"ready": False, "reason": "reclaude_state_unreadable"}
+        daemon = state.get("daemon") if isinstance(state.get("daemon"), dict) else {}
+        gateway = state.get("gateway") if isinstance(state.get("gateway"), dict) else {}
+        pid = daemon.get("pid")
+        if daemon.get("running") is not True or not isinstance(pid, int) or pid <= 0:
+            return {"ready": False, "reason": "reclaude_daemon_stopped"}
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return {"ready": False, "reason": "reclaude_daemon_pid_dead"}
+        if gateway.get("healthy") is not True:
+            return {"ready": False, "reason": "reclaude_gateway_unhealthy"}
+        return {"ready": True, "reason": "runtime_ready", "daemon_pid": pid}
+
+    def claude_channel_status(self, *, force: bool = False) -> dict[str, Any]:
+        binary = shutil.which(self.config.claude_bin)
+        base = {
+            "adapter": "reclaude" if self._uses_reclaude() else "claude",
+            "binary_available": binary is not None,
+            "ca_configured": self._uses_reclaude(),
+            "daemon_running": False,
+            "probe_ok": False,
+            "ready": False,
+        }
+        if binary is None:
+            return {**base, "reason": "claude_binary_missing"}
+        if not self._uses_reclaude():
+            return {**base, "ready": True, "reason": "direct_claude_ready"}
+        runtime = self._reclaude_runtime_status()
+        if not runtime["ready"]:
+            return {**base, "reason": runtime["reason"]}
+        base["daemon_running"] = True
+        with self._auth_mutex:
+            now = time.monotonic()
+            if not force and self._claude_cache is not None and now - self._claude_checked_at < AUTH_STATUS_TTL_SECONDS:
+                return dict(self._claude_cache)
+            try:
+                completed = subprocess.run(
+                    [binary, "-p", "ping", "--output-format", "json"],
+                    cwd=self.config.agentos_root,
+                    env=self._claude_env(),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(5.0, min(float(self.config.claude_probe_timeout_s), 60.0)),
+                    check=False,
+                )
+                result_event = _last_json_object(completed.stdout)
+                probe_ok = (
+                    completed.returncode == 0
+                    and isinstance(result_event, dict)
+                    and result_event.get("type") == "result"
+                    and result_event.get("is_error") is False
+                )
+                result = {
+                    **base,
+                    "probe_ok": probe_ok,
+                    "ready": probe_ok,
+                    "reason": "ready" if probe_ok else "reclaude_ping_failed",
+                }
+            except (OSError, subprocess.TimeoutExpired):
+                result = {**base, "reason": "reclaude_ping_unavailable"}
+            self._claude_cache = result
+            self._claude_checked_at = now
+            return dict(result)
+
     def _live_orphan(self, goal_id: str) -> dict[str, Any] | None:
         job_path = self.store.goal_dir(goal_id) / "codex-job.json"
         if not job_path.exists():
@@ -322,6 +539,15 @@ class CodexJobManager:
         plan = json.loads(raw_plan.decode("utf-8"))
         if not isinstance(plan, dict):
             raise ValueError("approved plan must be an object")
+        providers = {
+            "claude" if node.get("agent", {}).get("type") == "claude" else "codex"
+            for node in plan.get("nodes", [])
+            if isinstance(node, dict)
+        }
+        if "claude" in providers:
+            claude_channel = self.claude_channel_status(force=True)
+            if not claude_channel["ready"]:
+                raise ValueError(f"claude channel unavailable: {claude_channel['reason']}")
         with self._mutex:
             active = self._threads.get(goal_id)
             if active is not None and active.is_alive():
@@ -350,9 +576,11 @@ class CodexJobManager:
                 "state": "running",
                 "started_at": started_at,
                 "executor_pid": os.getpid(),
+                "executor_birth_marker": process_birth_marker(os.getpid()),
                 "pids": [],
                 "processes": [],
                 "active_nodes": [],
+                "providers": sorted(providers),
             }
             atomic_write_json(self.store.goal_dir(goal_id) / "codex-job.json", job)
             self.store.set_state(
@@ -378,7 +606,13 @@ class CodexJobManager:
         try:
             if path.exists() and path.stat().st_size >= MAX_STREAM_BYTES:
                 return
-            append_ndjson(path, event)
+            node_id = str(event.get("node_id") or "run")[:64]
+            with self._mutex:
+                key = (goal_id, node_id)
+                self._event_seq[key] = self._event_seq.get(key, 0) + 1
+                seq = self._event_seq[key]
+            projected = {"run_id": goal_id, "node_id": node_id, "seq": seq, **event}
+            append_ndjson(path, projected)
         except OSError:
             return
 
@@ -460,8 +694,9 @@ class CodexJobManager:
             if gate_approved
             else "- Never deploy, publish, restart services, or perform another irreversible action without an approved gate.\n"
         )
+        provider = "Claude Code" if node.get("agent", {}).get("type") == "claude" else "Codex CLI"
         return (
-            "You are executing exactly one node of an approved AgentOS DAG through Codex CLI.\n"
+            f"You are executing exactly one node of an approved AgentOS DAG through {provider}.\n"
             "Do the work now; do not merely propose a plan. Read every declared input before acting.\n\n"
             f"Overall goal:\n{plan.get('goal', '')}\n\n"
             f"Node id: {node['id']}\n"
@@ -514,6 +749,209 @@ class CodexJobManager:
             raise ValueError("node artifact did not persist")
         return _artifact_info(target)
 
+    def _persist_degraded_lane(self, node: dict[str, Any], run_root: Path, result: dict[str, Any], policy: str) -> dict[str, Any]:
+        output = node.get("outputs") if isinstance(node.get("outputs"), dict) else {}
+        if output.get("format") != "md":
+            raise ValueError("degraded fan-out lane requires a Markdown artifact")
+        target = self._safe_artifact_path(node, run_root)
+        error_class = re.sub(r"[^A-Za-z0-9_.-]", "_", str(result.get("error_class") or "node_failed"))[:120]
+        return_code = result.get("return_code") if isinstance(result.get("return_code"), int) else "unknown"
+        body = (
+            "# Lane unavailable\n\n"
+            f"- node_id: `{node['id']}`\n"
+            f"- policy: `{policy}`\n"
+            f"- error_class: `{error_class}`\n"
+            f"- return_code: `{return_code}`\n\n"
+            "This deterministic placeholder contains no research or review claims. "
+            "Downstream synthesis and Critic must preserve this evidence gap.\n"
+        )
+        atomic_write_bytes(target, body.encode("utf-8"))
+        return _artifact_info(target)
+
+    def _lane_error_policy(self, goal_id: str, plan: dict[str, Any]) -> str:
+        limits = plan.get("limits") if isinstance(plan.get("limits"), dict) else {}
+        if limits.get("degradation") != "degrade_and_continue":
+            return "terminate"
+        metadata_path = self.store.goal_dir(goal_id) / "operator-run.json"
+        try:
+            metadata = read_json(metadata_path)
+        except (OSError, ValueError):
+            return "terminate"
+        parameters = metadata.get("parameters") if isinstance(metadata.get("parameters"), dict) else {}
+        policy = str(parameters.get("on_lane_error") or "terminate")
+        return policy if policy in {"continue", "drop"} else "terminate"
+
+    def _run_claude_node(
+        self,
+        goal_id: str,
+        plan: dict[str, Any],
+        node: dict[str, Any],
+        project_root: Path,
+        run_root: Path,
+        timeout_s: int,
+    ) -> dict[str, Any]:
+        node_id = str(node["id"])
+        read_only = _node_is_read_only(node)
+        temp_root = run_root / "_claude"
+        temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        message_path = temp_root / f"{node_id}.{uuid.uuid4().hex}.last-message"
+        argv = _claude_node_argv(self.config.claude_bin, node, run_root, read_only=read_only)
+        prompt = self._node_prompt(plan, node, run_root)
+        self._append_stream(
+            goal_id,
+            {"ts": utc_now(), "kind": "claude_node_started", "provider": "claude", "node_id": node_id, "read_only": read_only},
+        )
+        process: subprocess.Popen[str] | None = None
+        session_id: str | None = None
+        usage: dict[str, int] = {}
+        final_result: str | None = None
+        result_is_error = False
+        timed_out = False
+        paused_at: float | None = None
+        deadline = time.monotonic() + timeout_s
+        try:
+            process = subprocess.Popen(
+                argv,
+                cwd=project_root,
+                env=self._claude_env(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+            with self._mutex:
+                self._processes.setdefault(goal_id, {})[node_id] = process
+                identity = process_identity(process.pid, node_id)
+                identity["provider"] = "claude"
+                self._identities.setdefault(goal_id, {})[node_id] = identity
+                self._write_job_snapshot(goal_id)
+                paused_before_spawn = goal_id in self._paused
+                stopped_before_spawn = goal_id in self._stop_requested
+            if stopped_before_spawn:
+                os.killpg(process.pid, signal.SIGTERM)
+            elif paused_before_spawn:
+                os.killpg(process.pid, signal.SIGSTOP)
+            if process.stdin is not None:
+                process.stdin.write(prompt)
+                process.stdin.close()
+            selector = selectors.DefaultSelector()
+            if process.stdout is not None:
+                selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+            if process.stderr is not None:
+                selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+            while selector.get_map():
+                with self._mutex:
+                    paused = goal_id in self._paused
+                if paused and paused_at is None:
+                    paused_at = time.monotonic()
+                elif not paused and paused_at is not None:
+                    deadline += time.monotonic() - paused_at
+                    paused_at = None
+                if not paused and time.monotonic() > deadline and process.poll() is None:
+                    timed_out = True
+                    os.killpg(process.pid, signal.SIGTERM)
+                for key, _mask in selector.select(timeout=0.25):
+                    line = key.fileobj.readline()
+                    if line:
+                        event, result_text = _project_claude_stream_line(line, key.data, node_id)
+                        if isinstance(event.get("session_id"), str):
+                            session_id = event["session_id"]
+                        if isinstance(event.get("usage"), dict):
+                            usage.update(event["usage"])
+                        if result_text is not None:
+                            final_result = result_text
+                            result_is_error = event.get("is_error") is True
+                        self._append_stream(goal_id, event)
+                    else:
+                        selector.unregister(key.fileobj)
+                if timed_out and process.poll() is None:
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+            return_code = process.wait()
+            with self._mutex:
+                stopped = goal_id in self._stop_requested
+            if stopped:
+                return {"ok": False, "stopped": True, "return_code": return_code, "node_id": node_id, "provider": "claude", "session_id": session_id, "usage": usage}
+            if timed_out:
+                return {
+                    "ok": False,
+                    "error_class": "timeout",
+                    "return_code": return_code,
+                    "node_id": node_id,
+                    "provider": "claude",
+                    "session_id": session_id,
+                    "usage": usage,
+                }
+            if result_is_error:
+                return {
+                    "ok": False,
+                    "error_class": "claude_api_error",
+                    "return_code": return_code,
+                    "node_id": node_id,
+                    "provider": "claude",
+                    "session_id": session_id,
+                    "usage": usage,
+                }
+            if return_code != 0:
+                return {
+                    "ok": False,
+                    "error_class": "claude_exit",
+                    "return_code": return_code,
+                    "node_id": node_id,
+                    "provider": "claude",
+                    "session_id": session_id,
+                    "usage": usage,
+                }
+            if not isinstance(final_result, str) or not final_result.strip():
+                return {"ok": False, "error_class": "claude_result_missing", "node_id": node_id, "provider": "claude", "session_id": session_id, "usage": usage}
+            raw = final_result.rstrip().encode("utf-8") + b"\n"
+            if len(raw) > MAX_ARTIFACT_BYTES:
+                return {"ok": False, "error_class": "claude_result_oversized", "node_id": node_id, "provider": "claude", "session_id": session_id, "usage": usage}
+            atomic_write_bytes(message_path, raw)
+            artifact = self._persist_node_output(node, run_root, message_path)
+            self._append_stream(
+                goal_id,
+                {
+                    "ts": utc_now(),
+                    "kind": "claude_node_completed",
+                    "provider": "claude",
+                    "node_id": node_id,
+                    "return_code": return_code,
+                    "artifact_sha256": artifact["sha256"],
+                },
+            )
+            return {
+                "ok": True,
+                "return_code": return_code,
+                "node_id": node_id,
+                "artifact": artifact,
+                "provider": "claude",
+                "session_id": session_id,
+                "usage": usage,
+            }
+        except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error_class": exc.__class__.__name__, "node_id": node_id, "provider": "claude", "session_id": session_id, "usage": usage}
+        finally:
+            if process is not None and process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGCONT)
+                    os.killpg(process.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            with self._mutex:
+                self._processes.get(goal_id, {}).pop(node_id, None)
+                self._identities.get(goal_id, {}).pop(node_id, None)
+                self._write_job_snapshot(goal_id)
+            try:
+                if message_path.exists() and not message_path.is_symlink():
+                    message_path.unlink()
+            except OSError:
+                pass
+
     def _run_node(
         self,
         goal_id: str,
@@ -527,13 +965,42 @@ class CodexJobManager:
         with self._mutex:
             if goal_id in self._stop_requested:
                 return {"ok": False, "stopped": True, "node_id": node_id}
+        if node.get("agent", {}).get("type") == "claude":
+            return self._run_claude_node(goal_id, plan, node, project_root, run_root, timeout_s)
+        action = node.get("deterministic_action")
+        if isinstance(action, dict):
+            answer = self._gate_answer(node, run_root) if isinstance(node.get("gate"), dict) else None
+            if not answer or not gate_decision_approved(answer.get("decision")):
+                return {"ok": False, "error_class": "gate_not_approved", "node_id": node_id}
+            self._append_stream(goal_id, {"ts": utc_now(), "kind": "deterministic_node_started", "node_id": node_id})
+            report = run_document_archive_move(action, project_root=project_root, goal_dir=self.store.goal_dir(goal_id))
+            target = self._safe_artifact_path(node, run_root)
+            atomic_write_bytes(target, render_document_archive_report(report).encode("utf-8"))
+            artifact = _artifact_info(target)
+            self._append_stream(
+                goal_id,
+                {
+                    "ts": utc_now(),
+                    "kind": "deterministic_node_completed" if report["success"] else "deterministic_node_failed",
+                    "node_id": node_id,
+                    "artifact_sha256": artifact["sha256"],
+                    "rollback_complete": report["rollback_complete"],
+                },
+            )
+            return {
+                "ok": bool(report["success"]),
+                "return_code": 0 if report["success"] else 1,
+                "node_id": node_id,
+                "artifact": artifact,
+                "error_class": report.get("error_class") or (None if report["success"] else "deterministic_action_failed"),
+            }
         temp_root = run_root / "_codex"
         temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         message_path = temp_root / f"{node_id}.{uuid.uuid4().hex}.last-message"
         schema_path = self._prepare_output_schema(node, temp_root)
         argv = _codex_argv(
             self.config.codex_bin,
-            sandbox=self.config.codex_sandbox,
+            sandbox="read-only" if _node_is_read_only(node) else self.config.codex_sandbox,
             project_root=project_root,
             run_root=run_root,
             output_path=message_path,
@@ -608,11 +1075,11 @@ class CodexJobManager:
             with self._mutex:
                 stopped = goal_id in self._stop_requested
             if stopped:
-                return {"ok": False, "stopped": True, "return_code": return_code, "node_id": node_id}
+                return {"ok": False, "stopped": True, "return_code": return_code, "node_id": node_id, "provider": "codex", "session_id": thread_id, "thread_id": thread_id, "usage": usage}
             if timed_out:
-                return {"ok": False, "error_class": "timeout", "return_code": return_code, "node_id": node_id}
+                return {"ok": False, "error_class": "timeout", "return_code": return_code, "node_id": node_id, "provider": "codex", "session_id": thread_id, "thread_id": thread_id, "usage": usage}
             if return_code != 0:
-                return {"ok": False, "error_class": "codex_exit", "return_code": return_code, "node_id": node_id}
+                return {"ok": False, "error_class": "codex_exit", "return_code": return_code, "node_id": node_id, "provider": "codex", "session_id": thread_id, "thread_id": thread_id, "usage": usage}
             artifact = self._persist_node_output(node, run_root, message_path)
             self._append_stream(
                 goal_id,
@@ -629,11 +1096,13 @@ class CodexJobManager:
                 "return_code": return_code,
                 "node_id": node_id,
                 "artifact": artifact,
+                "provider": "codex",
+                "session_id": thread_id,
                 "thread_id": thread_id,
                 "usage": usage,
             }
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            return {"ok": False, "error_class": exc.__class__.__name__, "node_id": node_id}
+            return {"ok": False, "error_class": exc.__class__.__name__, "node_id": node_id, "provider": "codex", "session_id": thread_id, "thread_id": thread_id, "usage": usage}
         finally:
             if process is not None and process.poll() is None:
                 try:
@@ -672,6 +1141,7 @@ class CodexJobManager:
                     "channel": "codex",
                     "state": state,
                     "executor_pid": os.getpid(),
+                    "executor_birth_marker": process_birth_marker(os.getpid()),
                     "pids": [processes[node_id].pid for node_id in live_nodes],
                     "processes": [identities[node_id] for node_id in live_nodes if node_id in identities],
                     "active_nodes": live_nodes,
@@ -798,7 +1268,7 @@ class CodexJobManager:
             statuses = durable.get("node_status") if isinstance(durable.get("node_status"), dict) else {}
             for node in plan["nodes"]:
                 statuses.setdefault(node["id"], "pending")
-                if statuses[node["id"]] == "done":
+                if statuses[node["id"]] in {"done", "skipped"}:
                     if not self._completed_artifact_valid(node, run_root, durable):
                         statuses[node["id"]] = "pending"
                 elif statuses[node["id"]] in {"running", "failed"}:
@@ -831,7 +1301,7 @@ class CodexJobManager:
                     self._finish_stopped(goal_id, run_root, durable)
                     outcome = "stopped"
                     return
-                pending = [node for node in layer if statuses.get(node["id"]) != "done"]
+                pending = [node for node in layer if statuses.get(node["id"]) not in {"done", "skipped"}]
                 if not pending:
                     durable["last_completed_layer"] = max(int(durable.get("last_completed_layer", -1)), layer_index)
                     continue
@@ -884,33 +1354,78 @@ class CodexJobManager:
                     return
                 for result in results:
                     node_id = result["node_id"]
+                    if result.get("artifact"):
+                        durable.setdefault("artifacts", {})[node_id] = result["artifact"]
+                    if result.get("session_id"):
+                        durable.setdefault("provider_sessions", {})[node_id] = {
+                            "provider": result.get("provider", "unknown"),
+                            "session_id": result["session_id"],
+                        }
+                    if result.get("thread_id") and result.get("provider") == "codex":
+                        durable.setdefault("codex_threads", {})[node_id] = result["thread_id"]
+                    if result.get("usage"):
+                        durable.setdefault("token_usage", {})[node_id] = result["usage"]
                     if result.get("ok"):
                         statuses[node_id] = "done"
-                        durable.setdefault("artifacts", {})[node_id] = result["artifact"]
-                        if result.get("thread_id"):
-                            durable.setdefault("codex_threads", {})[node_id] = result["thread_id"]
-                        if result.get("usage"):
-                            durable.setdefault("token_usage", {})[node_id] = result["usage"]
                     else:
                         statuses[node_id] = "failed"
                 failures = [result for result in results if not result.get("ok")]
                 if failures:
-                    failure = failures[0]
-                    self._finish_failed(
-                        goal_id,
-                        run_root,
-                        durable,
-                        node_id=failure.get("node_id"),
-                        error_class=str(failure.get("error_class", "node_failed")),
-                        return_code=failure.get("return_code"),
+                    policy = self._lane_error_policy(goal_id, plan)
+                    by_id = {str(node["id"]): node for node in pending}
+                    degradable = policy in {"continue", "drop"} and all(
+                        str(failure.get("node_id", "")).startswith("lane_")
+                        and isinstance(by_id.get(str(failure.get("node_id"))), dict)
+                        and not by_id[str(failure["node_id"])].get("deps")
+                        for failure in failures
                     )
-                    outcome = "failed"
-                    return
+                    if degradable:
+                        try:
+                            for failure in failures:
+                                node_id = str(failure["node_id"])
+                                artifact = self._persist_degraded_lane(by_id[node_id], run_root, failure, policy)
+                                statuses[node_id] = "skipped"
+                                durable.setdefault("artifacts", {})[node_id] = artifact
+                                self._append_stream(
+                                    goal_id,
+                                    {
+                                        "ts": utc_now(),
+                                        "kind": "fanout_lane_degraded",
+                                        "node_id": node_id,
+                                        "policy": policy,
+                                        "error_class": str(failure.get("error_class", "node_failed"))[:120],
+                                        "artifact_sha256": artifact["sha256"],
+                                    },
+                                )
+                            self._write_durable(run_root, durable)
+                        except (OSError, ValueError) as exc:
+                            failure = failures[0]
+                            self._finish_failed(
+                                goal_id,
+                                run_root,
+                                durable,
+                                node_id=failure.get("node_id"),
+                                error_class=exc.__class__.__name__,
+                            )
+                            outcome = "failed"
+                            return
+                    else:
+                        failure = failures[0]
+                        self._finish_failed(
+                            goal_id,
+                            run_root,
+                            durable,
+                            node_id=failure.get("node_id"),
+                            error_class=str(failure.get("error_class", "node_failed")),
+                            return_code=failure.get("return_code"),
+                        )
+                        outcome = "failed"
+                        return
                 durable["last_completed_layer"] = layer_index
                 durable["current_nodes"] = []
                 self._write_durable(run_root, durable)
 
-            if any(statuses.get(node["id"]) != "done" for node in plan["nodes"]):
+            if any(statuses.get(node["id"]) not in {"done", "skipped"} for node in plan["nodes"]):
                 self._finish_failed(goal_id, run_root, durable, node_id=None, error_class="incomplete_dag")
                 outcome = "failed"
                 return
@@ -1015,6 +1530,7 @@ class CodexJobManager:
                         "channel": "codex",
                         "state": "exited",
                         "executor_pid": os.getpid(),
+                        "executor_birth_marker": process_birth_marker(os.getpid()),
                         "started_at": started_at,
                         "ended_at": utc_now(),
                         "outcome": outcome,
@@ -1032,6 +1548,8 @@ class CodexJobManager:
             self._processes.pop(goal_id, None)
             self._identities.pop(goal_id, None)
             self._threads.pop(goal_id, None)
+            for key in [key for key in self._event_seq if key[0] == goal_id]:
+                self._event_seq.pop(key, None)
             self._paused.discard(goal_id)
             self._stop_requested.discard(goal_id)
 

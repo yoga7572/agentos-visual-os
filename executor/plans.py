@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from executor.config import ExecutorConfig
+from executor.io import sha256_file
 
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _replace(value: Any, replacements: list[tuple[str, str]]) -> Any:
@@ -64,13 +66,24 @@ def build_plan(
         for root in config.allowed_project_roots
     ):
         raise ValueError("project and platform data do not share an allowed execution root")
+    wiki_context = envelope.get("wiki_context") if isinstance(envelope.get("wiki_context"), dict) else {}
+    wiki_rows = wiki_context.get("results") if isinstance(wiki_context.get("results"), list) else []
+    wiki_lines = []
+    for item in wiki_rows[:3]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "untitled").replace("\n", " ")[:160]
+        path = str(item.get("path") or "unknown").replace("\n", " ")[:500]
+        snippet = str(item.get("snippet") or "").replace("\n", " ")[:500]
+        wiki_lines.append(f"- {title} [{path}]: {snippet}")
+    wiki_note = "\nWiki context (QMD, read-only; verify before relying on it):\n" + "\n".join(wiki_lines) if wiki_lines else ""
     for node in plan.get("nodes", []):
         if node.get("agent", {}).get("type") == "codex-runner":
             node["workdir"] = str(common_root)
             node.get("agent", {}).pop("isolation", None)
         context = node.get("brief", {}).get("context")
         if isinstance(context, str):
-            node["brief"]["context"] = f"目标项目：{project_root}\n{context}"
+            node["brief"]["context"] = f"目标项目：{project_root}\n{context}{wiki_note}"
 
     if template_kind == "ops":
         apply_nodes = [node for node in plan["nodes"] if node.get("id") == "apply_operation"]
@@ -134,3 +147,25 @@ def validate_plan_safety(plan: Any, *, goal_dir: Path, project_root: Path) -> No
             common = Path(os.path.commonpath([project_root, run_root])).resolve(strict=True)
             if resolved_workdir != common:
                 raise ValueError(f"node {node['id']} workdir is not the controlled common root")
+        action = node.get("deterministic_action")
+        if action is not None:
+            if not isinstance(action, dict) or action.get("kind") != "document-archive-move-v1":
+                raise ValueError(f"node {node['id']} deterministic action is unsupported")
+            if node.get("id") != "apply_operation" or node.get("gate", {}).get("type") != "irreversible":
+                raise ValueError("document archive mover must be the irreversible apply_operation gate")
+            proposal_path = action.get("proposal_path")
+            if not isinstance(proposal_path, str):
+                raise ValueError("document archive proposal path is invalid")
+            proposal = Path(proposal_path)
+            if proposal.is_symlink():
+                raise ValueError("document archive proposal cannot be a symlink")
+            try:
+                resolved_proposal = proposal.resolve(strict=True)
+            except OSError as exc:
+                raise ValueError("document archive proposal is unavailable") from exc
+            if not resolved_proposal.is_relative_to(goal_dir.resolve(strict=True)):
+                raise ValueError("document archive proposal escaped goal directory")
+            if not SHA256_RE.fullmatch(str(action.get("proposal_sha256", ""))):
+                raise ValueError("document archive proposal hash is invalid")
+            if sha256_file(resolved_proposal) != action["proposal_sha256"]:
+                raise ValueError("document archive proposal hash does not match the approved plan")

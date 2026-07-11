@@ -1,10 +1,17 @@
-const EXECUTOR_BASE = (() => {
-  if (typeof window === "undefined") return "http://127.0.0.1:6891";
-  if (window.AGENTOS_EXECUTOR_URL) return window.AGENTOS_EXECUTOR_URL;
-  const location = window.location || {};
+function resolveExecutorBase(location = {}, explicit = "") {
+  if (explicit) return explicit.replace(/\/$/, "");
+  const hostname = location.hostname || "127.0.0.1";
+  const protocol = location.protocol || "http:";
+  const loopback = ["127.0.0.1", "::1", "localhost"].includes(hostname);
+  if (!loopback) return `${location.origin || `${protocol}//${hostname}`}/executor`;
   const panelPort = Number(location.port || 6890);
-  return `${location.protocol || "http:"}//${location.hostname || "127.0.0.1"}:${panelPort + 1}`;
-})();
+  const urlHost = hostname.includes(":") ? `[${hostname}]` : hostname;
+  return `${protocol}//${urlHost}:${Number.isFinite(panelPort) ? panelPort + 1 : 6891}`;
+}
+
+const EXECUTOR_BASE = typeof window === "undefined"
+  ? "http://127.0.0.1:6891"
+  : resolveExecutorBase(window.location || {}, window.AGENTOS_EXECUTOR_URL || "");
 const POLL_MS = 5000;
 const INTENT_HEADER = "cockpit-v1";
 
@@ -23,7 +30,16 @@ const state = {
   gateMap: new Map(),
   stream: null,
   pollTimer: null,
-  view: "today",
+  view: "operator",
+  promptTemplates: null,
+  documentAudit: null,
+  documentIndex: null,
+  documentIndexPollRoot: "",
+  operatorCatalog: null,
+  operatorRuns: [],
+  operatorMetadata: null,
+  operatorNodeId: "",
+  operatorSession: null,
 };
 
 function safeText(value, fallback = "") {
@@ -277,6 +293,46 @@ function renderToday(cockpit = state.cockpit, fleet = state.fleet, approvals = s
   renderAttention(cockpit, approvals);
   renderRunning(cockpit, fleet);
   renderCompleted(cockpit);
+  renderMobileStatus();
+}
+
+function renderMobileStatus(health = state.health) {
+  const remote = health?.remote_access || {};
+  const notifications = health?.notifications || {};
+  const capacity = health?.execution_capacity || {};
+  const remoteNode = document.getElementById("remoteAccessStatus");
+  const remoteDetail = document.getElementById("remoteAccessDetail");
+  const notificationNode = document.getElementById("notificationStatus");
+  const notificationDetail = document.getElementById("notificationDetail");
+  const capacityNode = document.getElementById("capacityStatus");
+  const capacityDetail = document.getElementById("capacityDetail");
+  const remoteLabels = {
+    connected: "Tailnet 已连通",
+    "configured-disconnected": "Tailnet 未连通",
+    unavailable: "Tailscale 不可用",
+    unconfigured: "待用户配置",
+  };
+  if (remoteNode) remoteNode.textContent = remoteLabels[remote.state] || "待用户通电";
+  if (remoteDetail) remoteDetail.textContent = remote.connected
+    ? `${visibleText(remote.authentication, "authenticated")} · Serve 已核验`
+    : `${remote.tailscale_installed ? "Tailscale 已装" : "Tailscale 未装"} · ${visibleText(remote.reason, "服务仍只绑 loopback")}`;
+  const deliveryLabels = {
+    healthy: "最近投递成功",
+    error: "推送最近失败",
+    "awaiting-first-delivery": "已配置 · 待首投",
+    stopped: "已配置待启动",
+    disabled: "ntfy 待配置",
+  };
+  if (notificationNode) notificationNode.textContent = deliveryLabels[notifications.delivery_state] || "ntfy 状态未知";
+  if (notificationDetail) notificationDetail.textContent = notifications.last_error
+    ? `错误：${visibleText(notifications.last_error, "unknown")}`
+    : notifications.last_delivery_at
+      ? `最近成功：${formatTime(notifications.last_delivery_at)}`
+      : "尚无真实手机投递证据";
+  if (capacityNode) capacityNode.textContent = `${Number(capacity.workflow_active_limit || 0) || "—"} 在跑 / 其余排队`;
+  if (capacityDetail) capacityDetail.textContent = capacity.agentos_global_goal_limit === null
+    ? "Workflow 有硬上限；agentOS 多 goal 全局队列尚未实现"
+    : visibleText(capacity.excess_workflow_nodes, "queued");
 }
 
 function renderGoalSelect() {
@@ -309,10 +365,15 @@ function renderRoute(goal = state.selectedGoal) {
       reuse.append(el("small", "", "相似历史"), el("strong", "", candidates.map((item) => `${visibleText(item?.redacted_title, "goal").slice(0, 28)} (${safeText(item?.similarity, "0")})`).join(" · ")));
       container.append(reuse);
     }
+    if (envelope.research_intent === true) {
+      const hint = el("div", "reuse-hint research-hint");
+      hint.append(el("small", "", "调研提醒"), el("strong", "", "建议先走 research-cognition 做多源交叉；平台只提示，不会自动替你启动。"));
+      container.append(hint);
+    }
   });
 }
 
-function renderDag(rootOrId, plan, runtime) {
+function renderDag(rootOrId, plan, runtime, onNode = null, selectedNodeId = "") {
   const root = typeof rootOrId === "string" ? document.getElementById(rootOrId) : rootOrId;
   replaceSafely(root, "DAG 渲染失败", (container) => {
     const nodes = Array.isArray(plan?.nodes) ? plan.nodes : [];
@@ -320,16 +381,162 @@ function renderDag(rootOrId, plan, runtime) {
     const statuses = runtime?.node_status || {};
     for (const node of nodes) {
       const status = visibleText(statuses[node?.id] || node?.status, "pending");
-      const card = el("article", `dag-node node-${stateTone(status)}`);
+      const selected = safeText(node?.id) === safeText(selectedNodeId) ? " selected" : "";
+      const card = el("article", `dag-node node-${stateTone(status)}${selected}`);
       const header = el("div", "dag-node-head");
       header.append(el("code", "", visibleText(node?.id, "node")), badge(status));
       card.append(header, el("strong", "", visibleText(node?.brief?.objective, "目标缺失")));
       const deps = Array.isArray(node?.deps) && node.deps.length ? node.deps.join(" + ") : "ROOT";
       card.append(el("small", "", `${visibleText(node?.agent?.type, "agent")} / ${visibleText(node?.agent?.model, "model")} · ← ${deps}`));
       if (node?.gate) card.append(el("span", "gate-flag", `GATE · ${visibleText(node.gate.type, "manual")}`));
+      if (typeof onNode === "function") {
+        card.tabIndex = 0;
+        card.setAttribute("role", "button");
+        card.addEventListener("click", () => onNode(node));
+        card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") onNode(node); });
+        const session = runtime?.provider_sessions?.[node?.id];
+        const callout = el("div", "session-callout");
+        callout.append(el("span", "", session?.session_id ? "真 session 已绑定" : "点入等待 session"), el("span", "", "下钻 ↘"));
+        card.append(callout);
+      }
       container.append(card);
     }
   });
+}
+
+function operatorTemplateById(templateId) {
+  return (state.operatorCatalog?.templates || []).find((item) => item?.template_id === templateId) || null;
+}
+
+function updateOperatorTemplateForm() {
+  const select = document.getElementById("operatorTemplateSelect");
+  const template = operatorTemplateById(select?.value);
+  if (!template) return;
+  const defaults = template.defaults || {};
+  const description = document.getElementById("operatorTemplateDescription");
+  if (description) description.textContent = `${visibleText(template.description)} · v${visibleText(template.template_version)} · ${visibleText(template.min_engine_version)}`;
+  const lanes = document.getElementById("operatorLanesInput");
+  const laneCount = document.getElementById("operatorLaneCount");
+  const concurrency = document.getElementById("operatorConcurrency");
+  if (lanes) {
+    lanes.value = Array.isArray(defaults.lane_angles) ? defaults.lane_angles.join("\n") : "";
+    lanes.disabled = template.kind !== "fanout";
+  }
+  if (laneCount) {
+    laneCount.value = template.kind === "fanout" ? Number(defaults.n_lanes || 1) : 1;
+    laneCount.disabled = template.kind !== "fanout";
+  }
+  if (concurrency) {
+    concurrency.value = Number(defaults.concurrency || 1);
+    concurrency.disabled = template.kind !== "fanout";
+  }
+  const subject = document.getElementById("operatorSubjectInput");
+  if (subject) subject.placeholder = template.template_id === "deep-research"
+    ? "要多路深挖的主题"
+    : template.template_id === "adversarial-review"
+      ? "要做 maker≠checker 对抗审的产物或范围"
+      : "每轮继续找新增证据，直到连续 dry 的目标";
+}
+
+async function loadOperatorCatalog() {
+  state.operatorCatalog = await readApi("/api/operator/templates");
+  const select = document.getElementById("operatorTemplateSelect");
+  if (select) {
+    select.replaceChildren();
+    for (const template of state.operatorCatalog.templates || []) {
+      const option = el("option", "", `${visibleText(template.label)} · v${visibleText(template.template_version)}`);
+      option.value = safeText(template.template_id);
+      select.append(option);
+    }
+  }
+  const alias = document.getElementById("operatorAliasVersion");
+  if (alias) alias.textContent = `model aliases · ${visibleText(state.operatorCatalog.alias_version)}`;
+  updateOperatorTemplateForm();
+}
+
+function renderOperatorRunSelect() {
+  const select = document.getElementById("operatorRunSelect");
+  if (!select) return;
+  const current = state.selectedGoalId;
+  select.replaceChildren(el("option", "", "选择一次模板 run"));
+  select.children[0].value = "";
+  for (const run of state.operatorRuns) {
+    const option = el("option", "", `${visibleText(run?.template_id)} · ${visibleText(run?.state)} · ${safeText(run?.goal_id).slice(-12)}`);
+    option.value = safeText(run?.goal_id);
+    select.append(option);
+  }
+  if (state.operatorRuns.some((run) => run?.goal_id === current)) select.value = current;
+}
+
+async function refreshOperatorRuns() {
+  const payload = await readApi("/api/operator/runs");
+  state.operatorRuns = Array.isArray(payload?.runs) ? payload.runs : [];
+  renderOperatorRunSelect();
+  return state.operatorRuns;
+}
+
+function renderOperatorSession(payload = state.operatorSession) {
+  const title = document.getElementById("operatorSessionTitle");
+  const identity = document.getElementById("operatorSessionIdentity");
+  const root = document.getElementById("operatorSessionEvents");
+  const nodeId = visibleText(payload?.node_id, "点一个节点下钻");
+  if (title) title.textContent = nodeId;
+  if (identity) identity.textContent = payload?.session?.session_id
+    ? `${visibleText(payload.provider)} / ${visibleText(payload.session.session_id)}`
+    : `${visibleText(payload?.provider, "provider pending")} / 尚未绑定 session id`;
+  replaceSafely(root, "session 事件异常", (container) => {
+    const events = Array.isArray(payload?.events) ? payload.events : [];
+    if (!events.length) return container.append(el("div", "empty-block", "节点尚未启动或还没有结构化事件。gate 未批准时这里必须保持空。"));
+    for (const event of events.slice(-160).reverse()) {
+      const failed = event?.is_error === true;
+      const row = el("article", `session-event${failed ? " session-event-error" : ""}`);
+      const top = el("div", "session-event-top");
+      top.append(el("span", "", failed ? "API ERROR" : visibleText(event?.event_type || event?.kind, "runtime")), el("time", "", formatTime(event?.ts)));
+      row.append(top);
+      const preview = event?.text_preview || (Array.isArray(event?.tool_names) ? `tools · ${event.tool_names.join(", ")}` : "");
+      if (preview) row.append(el("p", "", preview));
+      const detail = failed ? visibleText(event?.terminal_reason, "provider error") : visibleText(event?.subtype || event?.stream, "observed");
+      row.append(el("small", "", `seq ${safeText(event?.seq, "—")} · ${detail} · ${Number(event?.usage?.output_tokens || 0)} out tok`));
+      container.append(row);
+    }
+  });
+}
+
+async function drillOperatorNode(node) {
+  if (!state.selectedGoalId || !node?.id) return;
+  state.operatorNodeId = safeText(node.id);
+  state.operatorSession = await readApi(`/api/operator/runs/${state.selectedGoalId}/nodes/${encodeURIComponent(node.id)}/session?limit=500`);
+  renderOperator();
+}
+
+function renderOperator() {
+  const goal = state.selectedGoal;
+  const metadata = state.operatorMetadata;
+  const meta = document.getElementById("operatorRunMeta");
+  replaceSafely(meta, "operator metadata 异常", (container) => {
+    if (!metadata || !goal) return container.append(el("div", "empty-block", "选模板渲染一张任务图，或从右上选择历史 run。"));
+    for (const value of [
+      `${metadata.template_id}@${metadata.template_version}`,
+      effectiveState(goal),
+      `alias ${metadata.alias_version}`,
+      `${Number(metadata.parameters?.n_lanes || 1)} lanes / ${Number(metadata.parameters?.concurrency || 1)} concurrent`,
+    ]) container.append(el("span", "operator-meta-chip", value));
+  });
+  renderDag("operatorDag", goal?.plan || goal?.plan_draft, goal?.runtime, drillOperatorNode, state.operatorNodeId);
+  const gateDeck = document.getElementById("operatorGateDeck");
+  replaceSafely(gateDeck, "operator gate 异常", (container) => {
+    for (const gate of state.gates.filter((item) => !item?.answered)) container.append(gateCard(goal, gate));
+  });
+  renderOperatorSession();
+}
+
+async function selectOperatorRun(goalId) {
+  await selectGoal(goalId);
+  state.operatorMetadata = await readApi(`/api/operator/runs/${goalId}`);
+  state.operatorNodeId = "";
+  state.operatorSession = null;
+  renderOperator();
+  renderOperatorRunSelect();
 }
 
 function actionForGoal(label, action, className = "secondary-action") {
@@ -526,6 +733,119 @@ function renderHarvest() {
   });
 }
 
+function renderKnowledgeResults(rootId, payload, emptyText) {
+  const root = document.getElementById(rootId);
+  const rows = Array.isArray(payload?.results) ? payload.results : [];
+  replaceSafely(root, "检索结果异常", (container) => {
+    container.append(el("small", "knowledge-mode", `检索模式 · ${visibleText(payload?.mode, "unknown")}`));
+    if (!rows.length) {
+      container.append(el("div", "empty-block", emptyText));
+      return;
+    }
+    for (const item of rows) {
+      const card = el("article", "knowledge-result");
+      const top = el("div", "goal-card-top");
+      top.append(el("strong", "", visibleText(item?.title || item?.path, "未命名文档")), badge(`${Number(item?.score || 0).toFixed(2)}`, "live"));
+      card.append(top, el("code", "goal-id", visibleText(item?.path, "path unavailable")), el("p", "goal-meta", visibleText(item?.snippet, "没有可显示片段")));
+      container.append(card);
+    }
+  });
+}
+
+function renderDocumentIndexStatus(payload = state.documentIndex) {
+  const status = document.getElementById("documentIndexStatus");
+  const detail = document.getElementById("documentIndexDetail");
+  const buttonNode = document.getElementById("buildDocumentIndexButton");
+  const indexState = visibleText(payload?.state, "NOT_INDEXED");
+  const labels = {
+    NOT_INDEXED: "未构建 · 当前走有界文本",
+    BUILDING: "QMD 正在构建向量索引",
+    READY: "向量索引可用",
+    FAILED: "索引失败 · 已降级有界文本",
+    INTERRUPTED: "索引中断 · 已降级有界文本",
+  };
+  if (status) status.textContent = labels[indexState] || indexState;
+  if (detail) {
+    const timestamp = payload?.updated_at ? ` · ${formatTime(payload.updated_at)}` : "";
+    detail.textContent = `${payload?.qmd_available === false ? "QMD 不可用" : "只读投影/索引写 var/platform；项目文件不改"}${timestamp}`;
+  }
+  if (buttonNode) {
+    buttonNode.disabled = indexState === "BUILDING";
+    buttonNode.textContent = indexState === "READY" ? "更新语义索引" : indexState === "BUILDING" ? "索引构建中…" : "构建语义索引";
+  }
+}
+
+async function refreshDocumentIndexStatus(root) {
+  const projectRoot = safeText(root).trim();
+  if (!projectRoot) return null;
+  state.documentIndex = await readApi(`/api/documents/index-status?project_root=${encodeURIComponent(projectRoot)}`);
+  renderDocumentIndexStatus();
+  return state.documentIndex;
+}
+
+async function pollDocumentIndex(root) {
+  state.documentIndexPollRoot = root;
+  while (state.documentIndexPollRoot === root) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const currentRoot = safeText(document.getElementById("documentSearchRoot")?.value).trim();
+    if (currentRoot !== root) return;
+    const status = await refreshDocumentIndexStatus(root);
+    if (status?.state !== "BUILDING") {
+      state.documentIndexPollRoot = "";
+      showToast(status?.state === "READY" ? "项目语义索引已就绪" : "项目语义索引未完成，搜索会明确降级到有界文本", status?.state !== "READY");
+      return;
+    }
+  }
+}
+
+function renderDocumentAudit(payload = state.documentAudit) {
+  const summaryRoot = document.getElementById("documentAuditSummary");
+  const candidatesRoot = document.getElementById("documentCandidates");
+  const action = document.getElementById("createArchiveProposalButton");
+  const counts = payload?.counts || {};
+  replaceSafely(summaryRoot, "体检摘要异常", (container) => {
+    if (!payload) return container.append(el("div", "empty-block", "选择项目后执行只读体检。"));
+    for (const [label, value, tone] of [
+      ["SSOT", counts.ssot, ""], ["正式", counts.formal, ""], ["过程稿", counts.process, "warn"], ["过期", counts.stale, "bad"], ["已归档", counts.archived, ""],
+    ]) container.append(metricCard(label, Number(value || 0), tone));
+    const clusters = Array.isArray(payload.process_clusters) ? payload.process_clusters.slice(0, 5) : [];
+    const clusterText = clusters.length ? ` · 大簇 ${clusters.map((item) => `${visibleText(item?.path, "path")} ${Number(item?.count || 0)}`).join(" / ")}` : "";
+    const signals = payload?.content_signals || {};
+    const signalText = ` · 内容标记 ${Number(signals.superseded || 0)} 已取代 / ${Number(signals.explicit_ssot || 0)} SSOT · ${Number(signals.referenced_documents || 0)} 篇仍被引用`;
+    container.append(el("p", "asset-note", `${Number(payload.documents || 0)} 篇 · ${Number(payload.lines || 0)} 行${signalText}${payload.truncated ? " · 扫描已达上限" : ""}${clusterText}`));
+  });
+  const candidates = Array.isArray(payload?.archive_candidates) ? payload.archive_candidates : [];
+  replaceSafely(candidatesRoot, "归档候选异常", (container) => {
+    if (!candidates.length) return container.append(el("div", "empty-block", "没有按内容、引用和路径规则识别出的过程稿候选。"));
+    for (const item of candidates.slice(0, 120)) {
+      const row = el("label", "document-candidate");
+      const checkbox = el("input", "archive-candidate-input");
+      checkbox.type = "checkbox";
+      checkbox.checked = item?.recommended === true;
+      checkbox.dataset.path = safeText(item?.path);
+      row.append(checkbox, el("strong", "", visibleText(item?.path, "document")), badge(item?.category, item?.category === "stale" ? "bad" : "warn"), el("small", "", visibleText(item?.reason, "process path")));
+      container.append(row);
+    }
+  });
+  if (action) action.disabled = candidates.length === 0;
+}
+
+async function loadPromptTemplates() {
+  if (state.promptTemplates) return state.promptTemplates;
+  state.promptTemplates = await readApi("/api/prompt/templates");
+  return state.promptTemplates;
+}
+
+async function coachCurrentGoal() {
+  const input = document.getElementById("goalInput");
+  const hint = document.getElementById("coachHint");
+  if (!safeText(input?.value).trim()) return showToast("先写一句你想做什么", true);
+  const coached = await writeApi("/api/prompt/coach", "POST", { goal: input.value });
+  input.value = coached.improved;
+  if (hint) hint.textContent = (coached.guidance || []).join(" · ") || `${coached.task_type} / ${coached.route} / ${coached.risk}`;
+  showToast("已补全 prompt；尚未创建 goal，也没有执行任何节点");
+}
+
 function updateMetrics() {
   const attention = (state.cockpit.waiting || []).length + (state.approvals || []).filter((item) => item?.status === "pending").length;
   const running = (state.cockpit.running || []).length + (state.fleet.rows || []).length;
@@ -590,6 +910,7 @@ async function selectGoal(goalId) {
   renderPlanStudio();
   renderObserve();
   renderHarvest();
+  if (state.operatorMetadata) renderOperator();
   connectStream(goalId);
 }
 
@@ -620,6 +941,13 @@ function connectStream(goalId) {
       state.events = state.events.slice(-500);
       renderEvents();
       renderHarvest();
+      if (state.operatorNodeId && value?.node_id === state.operatorNodeId) {
+        state.operatorSession = {
+          ...(state.operatorSession || {}),
+          events: state.events.filter((row) => row?.node_id === state.operatorNodeId),
+        };
+        renderOperatorSession();
+      }
     } catch (_error) { /* malformed SSE item is ignored */ }
   });
 }
@@ -718,17 +1046,63 @@ async function createCapabilityGoal(kind, target, suggestedObjective) {
 
 function activateView(name) {
   state.view = name;
-  const titleMap = { today: "今日驾驶舱", orchestrate: "Goal 编排台", observe: "运行观测台", assets: "资产活性台", harvest: "复盘沉淀坊" };
+  const titleMap = { operator: "Fable 操作台", today: "异步收件箱", orchestrate: "Goal 计划台", observe: "Session 现场", assets: "资产活性台", harvest: "复盘沉淀坊", knowledge: "知识治理台" };
   for (const view of document.querySelectorAll(".view")) view.classList.toggle("active", view.id === `view-${name}`);
   for (const item of document.querySelectorAll(".nav-item")) item.classList.toggle("active", item.dataset.view === name);
   const pageTitle = document.getElementById("pageTitle");
   if (pageTitle) pageTitle.textContent = titleMap[name] || "agentOS";
   if (name === "assets" && !state.assets) loadAssets();
+  if (name === "orchestrate" && !state.promptTemplates) loadPromptTemplates().catch(() => {});
+  if (name === "operator" && !state.operatorCatalog) loadOperatorCatalog().then(refreshOperatorRuns).catch((error) => showToast(error.message, true));
 }
 
 function bindEvents() {
   for (const item of document.querySelectorAll(".nav-item")) item.addEventListener("click", () => activateView(item.dataset.view));
   for (const item of document.querySelectorAll("[data-go]")) item.addEventListener("click", () => activateView(item.dataset.go));
+  document.getElementById("operatorTemplateSelect")?.addEventListener("change", updateOperatorTemplateForm);
+  document.getElementById("operatorRunSelect")?.addEventListener("change", (event) => {
+    if (event.target.value) selectOperatorRun(event.target.value).catch((error) => showToast(error.message, true));
+  });
+  document.getElementById("operatorRunForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const templateId = document.getElementById("operatorTemplateSelect").value;
+    const template = operatorTemplateById(templateId);
+    const subject = safeText(document.getElementById("operatorSubjectInput").value).trim();
+    if (!template || !subject) return showToast("选择模板并写清本次目标", true);
+    const parameters = {};
+    if (templateId === "deep-research") parameters.topic = subject;
+    else if (templateId === "adversarial-review") parameters.target = subject;
+    else parameters.objective = subject;
+    if (template.kind === "fanout") {
+      parameters.lane_angles = safeText(document.getElementById("operatorLanesInput").value).split("\n").map((item) => item.trim()).filter(Boolean);
+      parameters.n_lanes = Number(document.getElementById("operatorLaneCount").value);
+      parameters.concurrency = Number(document.getElementById("operatorConcurrency").value);
+      parameters.on_lane_error = document.getElementById("operatorLaneError").value;
+    }
+    const approvePlan = document.getElementById("operatorApprovePlan").checked;
+    try {
+      const created = await writeApi("/api/operator/runs", "POST", {
+        template_id: templateId,
+        parameters,
+        project_root: document.getElementById("operatorProjectRoot").value,
+        approve_plan: approvePlan,
+      });
+      await refreshBase();
+      await refreshOperatorRuns();
+      await selectOperatorRun(created.goal_id);
+      showToast(approvePlan ? "版本化任务图已批准并启动真 CLI session" : "任务图已渲染；审阅后再批准执行");
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("promptTemplateSelect")?.addEventListener("change", async (event) => {
+    const key = event.target.value;
+    if (!key) return;
+    try {
+      const templates = await loadPromptTemplates();
+      const prompt = templates?.[key]?.prompt;
+      if (prompt) document.getElementById("goalInput").value = prompt;
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("coachGoalButton")?.addEventListener("click", () => coachCurrentGoal().catch((error) => showToast(error.message, true)));
   document.getElementById("goalSelect")?.addEventListener("change", (event) => selectGoal(event.target.value).catch((error) => showToast(error.message, true)));
   document.getElementById("goalForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -763,6 +1137,72 @@ function bindEvents() {
     } catch (error) { showToast(error.message, true); }
   });
   document.getElementById("reconcileButton")?.addEventListener("click", () => performGoalAction(state.selectedGoalId, "reconcile"));
+  document.getElementById("wikiSearchForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const query = document.getElementById("wikiQueryInput").value;
+    if (!safeText(query).trim()) return showToast("输入 wiki 查询", true);
+    try {
+      const result = await readApi(`/api/knowledge/search?q=${encodeURIComponent(query)}&limit=10`);
+      renderKnowledgeResults("wikiSearchResults", result, "QMD 没找到匹配页。换一组关键词再试。");
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("projectSearchForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const root = document.getElementById("documentSearchRoot").value;
+    const query = document.getElementById("documentQueryInput").value;
+    if (!safeText(root).trim() || !safeText(query).trim()) return showToast("项目根和查询都必填", true);
+    try {
+      const result = await readApi(`/api/documents/search?project_root=${encodeURIComponent(root)}&q=${encodeURIComponent(query)}&limit=15`);
+      if (result?.index) {
+        state.documentIndex = result.index;
+        renderDocumentIndexStatus();
+      }
+      renderKnowledgeResults("documentSearchResults", result, "项目文档中没有找到匹配内容。可显式构建隔离 QMD 索引启用向量检索。");
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("documentSearchRoot")?.addEventListener("change", (event) => {
+    state.documentIndexPollRoot = "";
+    const root = event.target.value;
+    refreshDocumentIndexStatus(root)
+      .then((status) => { if (status?.state === "BUILDING") pollDocumentIndex(root).catch((error) => showToast(error.message, true)); })
+      .catch((error) => showToast(error.message, true));
+  });
+  document.getElementById("buildDocumentIndexButton")?.addEventListener("click", async () => {
+    const root = safeText(document.getElementById("documentSearchRoot")?.value).trim();
+    if (!root) return showToast("项目根不能为空", true);
+    try {
+      state.documentIndex = await writeApi("/api/documents/index", "POST", { project_root: root });
+      renderDocumentIndexStatus();
+      showToast("已显式启动隔离 QMD 索引；项目文件保持只读");
+      pollDocumentIndex(root).catch((error) => showToast(error.message, true));
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("documentAuditForm")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const root = document.getElementById("documentAuditRoot").value;
+    if (!safeText(root).trim()) return showToast("项目根不能为空", true);
+    try {
+      state.documentAudit = await readApi(`/api/documents/audit?project_root=${encodeURIComponent(root)}`);
+      document.getElementById("documentSearchRoot").value = root;
+      renderDocumentAudit();
+      refreshDocumentIndexStatus(root).catch(() => {});
+      showToast("只读体检完成；没有移动或改写任何文档");
+    } catch (error) { showToast(error.message, true); }
+  });
+  document.getElementById("createArchiveProposalButton")?.addEventListener("click", async () => {
+    const paths = [...document.querySelectorAll(".archive-candidate-input:checked")].map((node) => node.dataset.path).filter(Boolean);
+    if (!paths.length) return showToast("至少勾选一个过程稿候选", true);
+    try {
+      const created = await writeApi("/api/documents/archive-proposal", "POST", {
+        project_root: state.documentAudit?.project_root,
+        relative_paths: paths.slice(0, 200),
+      });
+      await refreshBase();
+      await selectGoal(created.goal_id);
+      activateView("orchestrate");
+      showToast("已生成不可逆 gate 前的归档计划；尚未移动任何文件");
+    } catch (error) { showToast(error.message, true); }
+  });
   document.getElementById("sealForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!state.selectedGoalId) return showToast("先选择 completed goal", true);
@@ -774,11 +1214,13 @@ function bindEvents() {
         trellis_mem_key: document.getElementById("trellisKeyInput").value || null,
         retro_summary: document.getElementById("retroInput").value,
         write_memory_card: document.getElementById("writeMemoryCardInput").checked,
+        stage_wiki_proposal: document.getElementById("stageWikiProposalInput").checked,
       });
       await refreshBase();
       await selectGoal(state.selectedGoalId);
       const wroteCard = document.getElementById("writeMemoryCardInput").checked;
-      showToast(wroteCard ? "项目 memory card 与 seal.json 已写入并标记 FILED" : "已按人工选择仅写 seal 指针");
+      const stagedWiki = document.getElementById("stageWikiProposalInput").checked;
+      showToast(stagedWiki ? "已写 memory/seal，并在 raw-staging 留下待 review 提议" : (wroteCard ? "项目 memory card 与 seal.json 已写入并标记 FILED" : "已按人工选择仅写 seal 指针"));
     } catch (error) { showToast(error.message, true); }
   });
 }
@@ -793,9 +1235,18 @@ async function start() {
   tickClock();
   setInterval(tickClock, 1000);
   await refreshBase();
-  if (state.cockpit.goals?.[0]) await selectGoal(state.cockpit.goals[0].goal_id).catch(() => {});
+  await loadOperatorCatalog().catch((error) => showToast(error.message, true));
+  await refreshOperatorRuns().catch(() => []);
+  const initialDocumentRoot = document.getElementById("documentSearchRoot")?.value;
+  if (initialDocumentRoot) {
+    const indexStatus = await refreshDocumentIndexStatus(initialDocumentRoot).catch(() => null);
+    if (indexStatus?.state === "BUILDING") pollDocumentIndex(initialDocumentRoot).catch(() => {});
+  }
+  if (state.operatorRuns[0]) await selectOperatorRun(state.operatorRuns[0].goal_id).catch(() => {});
+  else if (state.cockpit.goals?.[0]) await selectGoal(state.cockpit.goals[0].goal_id).catch(() => {});
   state.pollTimer = setInterval(async () => {
     await refreshBase();
+    if (state.view === "operator") await refreshOperatorRuns().catch(() => []);
     if (state.selectedGoalId) {
       try {
         const [goal, events, artifacts] = await Promise.all([
@@ -808,12 +1259,33 @@ async function start() {
         state.artifacts = artifacts;
         renderPlanStudio();
         renderObserve();
+        if (state.operatorMetadata) {
+          if (state.operatorNodeId) {
+            state.operatorSession = await readApi(`/api/operator/runs/${state.selectedGoalId}/nodes/${encodeURIComponent(state.operatorNodeId)}/session?limit=500`);
+          }
+          renderOperator();
+        }
       } catch (_error) { /* connection indicators update on the next base poll */ }
     }
   }, POLL_MS);
 }
 
 if (typeof window !== "undefined") {
-  window.__AVOS_TEST__ = { safeText, visibleText, renderToday, renderAttention, renderRunning, renderCompleted, renderDag, renderRoute, stateTone };
+  window.__AVOS_TEST__ = {
+    safeText,
+    visibleText,
+    resolveExecutorBase,
+    renderToday,
+    renderAttention,
+    renderRunning,
+    renderCompleted,
+    renderMobileStatus,
+    renderDocumentAudit,
+    renderDocumentIndexStatus,
+    renderDag,
+    renderOperatorSession,
+    renderRoute,
+    stateTone,
+  };
   if (window.__AVOS_TEST_MODE__ !== true) start().catch((error) => showToast(error.message, true));
 }

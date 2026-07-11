@@ -1,0 +1,33 @@
+{
+  "template_id": "deep-research",
+  "label": "Deep Research Fan-out",
+  "description": "多路只读调研并行取证，Claude 综合，Codex 异构终审。",
+  "template_version": "1.0.0",
+  "min_engine_version": "plan-graph-v0.3.1",
+  "kind": "fanout",
+  "safety": {
+    "fanout_scope": "read-only-research",
+    "max_lanes": 8,
+    "max_concurrency": 4,
+    "allowed_lane_error": ["terminate", "continue", "drop"],
+    "forbid_parallel_writes": true
+  },
+  "defaults": {
+    "n_lanes": 3,
+    "concurrency": 3,
+    "on_lane_error": "continue",
+    "token_budget": 120000,
+    "node_timeout_s": 900,
+    "lane_angles": ["官方一手资料", "开源实现与代码证据", "社区反例与失败模式"]
+  },
+  "graph": {
+    "lane_role": "research_worker",
+    "lane_objective": "围绕《{{topic}}》从“{{lane_item}}”角度做只读深挖，区分事实、推断和未知并留下可复核来源。",
+    "lane_success": "至少形成三条可追溯证据，包含一条反例或未知；结论不得只靠单源摘要。",
+    "join_role": "synthesizer",
+    "join_objective": "交叉综合《{{topic}}》的全部独立 lane，保留冲突，形成事实/推断/未知三层结论和带条件建议。",
+    "join_success": "覆盖每条 lane 的关键证据，明确分歧、置信度、适用边界和下一步。",
+    "critic_role": "critic",
+    "critic_objective": "独立对抗核验《{{topic}}》的综合产物是否被 lane 证据支撑、是否遗漏反例或把未知写成事实。"
+  }
+}
