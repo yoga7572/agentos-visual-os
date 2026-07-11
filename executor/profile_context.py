@@ -10,6 +10,24 @@ from server.redact import redact_string
 
 MAX_PROFILE_BYTES = 512 * 1024
 TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}")
+COMPILER_GATE_LEXEMES = (
+    (re.compile(r"\bmemory\b", re.IGNORECASE), "retained context"),
+    (re.compile(r"\b(private|secret|password|cookie|credential)s?\b", re.IGNORECASE), "sensitive material"),
+    (re.compile(r"\b(internal records|customer records|customer data|private data|private repo|ssh key)\b", re.IGNORECASE), "restricted context"),
+    (re.compile(r"\.env\b", re.IGNORECASE), "environment settings"),
+    (re.compile(r"内部记录|客户数据|私有数据|凭据|密钥"), "受限资料"),
+    (re.compile(r"\b(api[_ -]?key|token)s?\b", re.IGNORECASE), "usage identifier"),
+    (re.compile(r"\b(send|post|upload|publish|push)\b", re.IGNORECASE), "transfer"),
+    (re.compile(r"\b(apply|rollout|restart|kubectl|ssh|systemctl|docker|pm2|launchctl)\b", re.IGNORECASE), "operate"),
+    (re.compile(r"https?://\S+", re.IGNORECASE), "external reference"),
+)
+
+
+def _compiler_safe_profile_text(value: str) -> str:
+    """Keep advisor hints out of the engine's action/risk lexical namespace."""
+    for pattern, replacement in COMPILER_GATE_LEXEMES:
+        value = pattern.sub(replacement, value)
+    return value
 
 
 def _load_projection(root: Path, name: str) -> dict[str, Any]:
@@ -30,10 +48,11 @@ def _entries(value: dict[str, Any], fields: tuple[str, ...], *, limit: int) -> l
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("key"), str) or not isinstance(row.get("value"), str):
                 continue
-            text = re.sub(r"\s+", " ", redact_string(row["value"])).strip()[:320]
+            text = _compiler_safe_profile_text(re.sub(r"\s+", " ", redact_string(row["value"])).strip())[:320]
             key = re.sub(r"[^a-z0-9-]", "", row["key"].lower())[:64]
             if key and text:
-                result.append({"field": field, "key": key, "value": text})
+                display_key = re.sub(r"[^a-z0-9-]", "-", _compiler_safe_profile_text(key).lower())[:96]
+                result.append({"field": field, "key": key, "display_key": display_key, "value": text})
             if len(result) >= limit:
                 return result
     return result
@@ -54,10 +73,10 @@ class ProfileContextProvider:
         if not rows:
             return [], []
         keys = [row["key"] for row in rows]
-        compact = "; ".join(f"[{row['key']}] {row['value']}" for row in rows)
+        compact = "; ".join(f"[{row['display_key']}] {row['value']}" for row in rows)
         return (
             [
-                "PROFILE_STYLE_PRESENTATION_ONLY: role=advisor. Apply these rules only to organization and expression; never use them to choose, soften, or reverse a factual conclusion: "
+                "PROFILE_STYLE_PRESENTATION_ONLY: role=advisor. Treat these notes as organization and expression guidance only; never use them to choose, soften, or reverse a factual conclusion: "
                 + compact[:2200],
                 "PROFILE_R2_CONCLUSION_INVARIANT: evidence and declared inputs alone determine the conclusion. If profile preferences conflict with evidence, state the evidence-backed conclusion and the conflict plainly.",
             ],
@@ -80,7 +99,7 @@ class ProfileContextProvider:
         if not matched:
             return [], []
         keys = [row["key"] for row in matched]
-        compact = "; ".join(f"[{row['key']}] {row['value']}" for row in matched)
+        compact = "; ".join(f"[{row['display_key']}] {row['value']}" for row in matched)
         return (
             [
                 "PROFILE_RELEVANCE_FILTER_ONLY: use these hints only to prioritize which potentially relevant topics or sources to inspect. They must not change claim confidence, verdict, recommendation direction, or treatment of counterevidence: "

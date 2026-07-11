@@ -61,14 +61,15 @@ def test_app_server_turn_stops_for_approval_and_resumes_after_response(tmp_path)
         "for line in sys.stdin:\n"
         " m=json.loads(line)\n"
         " if m.get('method')=='initialize': print(json.dumps({'id':m['id'],'result':{}}),flush=True)\n"
-        " elif m.get('method')=='thread/start': print(json.dumps({'id':m['id'],'result':{'thread':{'id':'thread-b'}}}),flush=True)\n"
+        " elif m.get('method')=='thread/start': print(json.dumps({'id':m['id'],'result':{'thread':{'id':'thread-b'},'approvalPolicy':'on-request','approvalsReviewer':'user','sandbox':{'type':'readOnly','networkAccess':False},'model':'gpt-5.4'}}),flush=True)\n"
         " elif m.get('method')=='turn/start':\n"
         "  print(json.dumps({'id':m['id'],'result':{'turn':{'id':'turn-b'}}}),flush=True)\n"
         "  print(json.dumps({'id':900,'method':'item/commandExecution/requestApproval','params':{'threadId':'thread-b','turnId':'turn-b','itemId':'cmd-1','startedAtMs':1,'command':'touch proof'}}),flush=True)\n"
         " elif m.get('id')==900:\n"
         "  assert m['result']['decision']=='accept'\n"
         "  print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-b','turnId':'turn-b','itemId':'msg-1','delta':'# PASS'}}),flush=True)\n"
-        "  print(json.dumps({'method':'turn/completed','params':{'threadId':'thread-b','turn':{'id':'turn-b','status':'completed'}}}),flush=True)\n",
+        "  print(json.dumps({'method':'turn/completed','params':{'threadId':'thread-b','turn':{'id':'turn-b','status':'completed'}}}),flush=True)\n"
+        "  print(json.dumps({'method':'thread/tokenUsage/updated','params':{'threadId':'thread-b','turnId':'turn-b','tokenUsage':{'last':{'inputTokens':3,'cachedInputTokens':1,'outputTokens':2,'reasoningOutputTokens':0,'totalTokens':5},'total':{'inputTokens':13,'cachedInputTokens':4,'outputTokens':7,'reasoningOutputTokens':2,'totalTokens':22}}}}),flush=True)\n",
         encoding="utf-8",
     )
     fake.chmod(0o700)
@@ -87,8 +88,43 @@ def test_app_server_turn_stops_for_approval_and_resumes_after_response(tmp_path)
     assert result.ok is True
     assert result.thread_id == "thread-b"
     assert result.final_text == "# PASS"
+    assert result.usage == {
+        "input_tokens": 13,
+        "cached_input_tokens": 4,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 2,
+        "total_tokens": 22,
+    }
+    assert result.policy_receipt["unsupported"] == []
     assert approvals == [("item/commandExecution/requestApproval", "cmd-1")]
     assert any(event.get("event_type") == "turn/completed" for event in events)
+
+
+def test_app_server_fails_loud_when_effective_policy_is_downgraded(tmp_path):
+    fake = tmp_path / "codex-policy-mismatch"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,sys\n"
+        "for line in sys.stdin:\n"
+        " m=json.loads(line)\n"
+        " if m.get('method')=='initialize': print(json.dumps({'id':m['id'],'result':{}}),flush=True)\n"
+        " elif m.get('method')=='thread/start': print(json.dumps({'id':m['id'],'result':{'thread':{'id':'thread-mismatch'},'approvalPolicy':'never','approvalsReviewer':'user','sandbox':{'type':'dangerFullAccess'},'model':'gpt-5.4'}}),flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o700)
+
+    result = CodexAppServer(
+        str(fake), project_root=tmp_path, run_root=tmp_path, sandbox="read-only", model="gpt-5.4"
+    ).run_turn(
+        "test",
+        timeout_s=5,
+        approval_handler=lambda _method, _params: "decline",
+        event_handler=lambda _event: None,
+    )
+
+    assert result.ok is False
+    assert result.error_class == "effective_policy_mismatch"
+    assert set(result.policy_receipt["unsupported"]) == {"approval_policy:never", "sandbox:danger-full-access"}
 
 
 def test_inline_jsonrpc_gate_answer_does_not_restart_the_dag(tmp_path):

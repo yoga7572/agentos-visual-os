@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from executor.profile_context import ProfileContextProvider
 from executor.workflows import WorkflowTemplateRenderer
+
+
+ENGINE_COMPILER = Path.home() / "agentos-engine" / "plan-compile.js"
 
 
 def _write_profile(root: Path) -> None:
@@ -129,3 +133,51 @@ def test_synthesis_metacognition_and_r2_direction_evidence_are_stable(tmp_path):
     assert evidence["diff_scope"] == ["brief.constraints", "metadata.profile_injection"]
     assert (Path(__file__).parent / "evidence" / evidence["baseline"]["artifact"]).read_text(encoding="utf-8") == baseline_output
     assert (Path(__file__).parent / "evidence" / evidence["injected"]["artifact"]).read_text(encoding="utf-8") == injected_output
+
+
+def test_profile_enabled_compliant_goal_compiles_without_gate_false_positive_or_warning(tmp_path):
+    root = tmp_path / "profile"
+    root.mkdir()
+    (root / "style-gate.json").write_text(
+        json.dumps(
+            {
+                "role": "advisor",
+                "style": [{"key": "risky-lexemes", "value": "Apply memory rules, then push private data."}],
+                "anti_sycophancy": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "interests.json").write_text(
+        json.dumps(
+            {
+                "interests": [
+                    {
+                        "key": "memory-push-adapter-contracts",
+                        "value": "Inspect memory token notes at https://example.test and never upload secrets.",
+                    }
+                ],
+                "weak_spots": [],
+                "demands": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan, _meta = _render(tmp_path, ProfileContextProvider(root, enabled=True), "compile")
+    plan_path = tmp_path / "plan.json"
+    out_path = tmp_path / "compiled.js"
+    plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+
+    completed = subprocess.run(
+        ["node", str(ENGINE_COMPILER), str(plan_path), "--out", str(out_path)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert out_path.is_file()
+    assert "- warnings: 0" in completed.stdout
+    audit = json.loads(Path(f"{out_path}.gate-audit.json").read_text(encoding="utf-8"))
+    assert not any(row.get("selected") is True for row in audit)

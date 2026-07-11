@@ -7,7 +7,7 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,6 +21,12 @@ APPROVAL_METHODS = {
     "item/commandExecution/requestApproval",
     "item/fileChange/requestApproval",
 }
+SUPPORTED_SANDBOXES = {"read-only", "workspace-write"}
+SANDBOX_TYPES = {
+    "readOnly": "read-only",
+    "workspaceWrite": "workspace-write",
+    "dangerFullAccess": "danger-full-access",
+}
 
 
 @dataclass
@@ -32,6 +38,28 @@ class AppServerResult:
     return_code: int
     error_class: str | None = None
     error_message: str | None = None
+    usage: dict[str, int] = field(default_factory=dict)
+    policy_receipt: dict[str, Any] = field(default_factory=dict)
+
+
+def _token_usage(value: Any) -> dict[str, int]:
+    usage = value.get("total") if isinstance(value, dict) and isinstance(value.get("total"), dict) else {}
+    mapping = {
+        "inputTokens": "input_tokens",
+        "cachedInputTokens": "cached_input_tokens",
+        "outputTokens": "output_tokens",
+        "reasoningOutputTokens": "reasoning_output_tokens",
+        "totalTokens": "total_tokens",
+    }
+    return {target: usage[source] for source, target in mapping.items() if isinstance(usage.get(source), int) and usage[source] >= 0}
+
+
+def _sandbox_mode(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return SANDBOX_TYPES.get(str(value.get("type") or ""))
+    return None
 
 
 class CodexAppServer:
@@ -71,6 +99,16 @@ class CodexAppServer:
         resume_thread_id: str | None = None,
         process_handler: ProcessHandler | None = None,
     ) -> AppServerResult:
+        requested_policy = {
+            "adapter": "app-server",
+            "approval_policy": "on-request",
+            "approvals_reviewer": "user",
+            "sandbox": self.sandbox,
+            "model": self.model,
+        }
+        if self.sandbox not in SUPPORTED_SANDBOXES:
+            receipt = {"requested_policy": requested_policy, "effective_policy": {}, "unsupported": [f"sandbox:{self.sandbox}"]}
+            return AppServerResult(False, None, None, "", -1, "unsupported_requested_policy", "requested sandbox is unsupported", policy_receipt=receipt)
         process = subprocess.Popen(
             [self.codex_bin, "app-server", "--stdio"],
             cwd=self.project_root,
@@ -103,9 +141,14 @@ class CodexAppServer:
         text_parts: list[str] = []
         completed = False
         failed = False
+        failure_class: str | None = None
         last_error_message: str | None = None
+        usage: dict[str, int] = {}
+        server_info: dict[str, Any] = {}
+        policy_receipt: dict[str, Any] = {"requested_policy": requested_policy, "effective_policy": {}, "unsupported": []}
         request_id = 1
         deadline = time.monotonic() + timeout_s
+        completion_grace_deadline: float | None = None
         try:
             self._send(process, {"id": request_id, "method": "initialize", "params": {"clientInfo": {"name": "agentos", "version": "1.0.0"}, "capabilities": {"experimentalApi": True}}})
             phase = "initialize"
@@ -113,6 +156,8 @@ class CodexAppServer:
                 try:
                     stream_name, line = lines.get(timeout=0.25)
                 except queue.Empty:
+                    if completion_grace_deadline is not None and time.monotonic() >= completion_grace_deadline:
+                        break
                     continue
                 if line is None:
                     open_streams -= 1
@@ -146,6 +191,11 @@ class CodexAppServer:
                         break
                     result = message.get("result") if isinstance(message.get("result"), dict) else {}
                     if phase == "initialize":
+                        server_info = {
+                            key: result[key]
+                            for key in ("userAgent", "platformFamily", "platformOs")
+                            if isinstance(result.get(key), str)
+                        }
                         request_id += 1
                         if thread_id:
                             phase = "thread_resume"
@@ -162,6 +212,33 @@ class CodexAppServer:
                         if not thread_id:
                             failed = True
                             completed = True
+                            break
+                        effective_policy = {
+                            "adapter": "app-server",
+                            "server": server_info,
+                            "approval_policy": result.get("approvalPolicy"),
+                            "approvals_reviewer": result.get("approvalsReviewer"),
+                            "sandbox": _sandbox_mode(result.get("sandbox")),
+                            "model": result.get("model"),
+                            "active_permission_profile": result.get("activePermissionProfile"),
+                            "native_session_id": thread_id,
+                        }
+                        unsupported = []
+                        for key in ("approval_policy", "approvals_reviewer", "sandbox", "model"):
+                            requested = requested_policy.get(key)
+                            if requested is not None and effective_policy.get(key) != requested:
+                                unsupported.append(f"{key}:{effective_policy.get(key) or 'unreported'}")
+                        policy_receipt = {
+                            "requested_policy": requested_policy,
+                            "effective_policy": effective_policy,
+                            "unsupported": unsupported,
+                        }
+                        if unsupported:
+                            failed = True
+                            completed = True
+                            failure_class = "effective_policy_mismatch"
+                            last_error_message = "app-server did not apply the requested policy"
+                            event_handler({"kind": "codex_effective_policy_mismatch", "unsupported": unsupported})
                             break
                         request_id += 1
                         phase = "turn_start"
@@ -183,6 +260,10 @@ class CodexAppServer:
                         text_parts.append(params["delta"])
                         projected["text_bytes"] = len(params["delta"].encode("utf-8"))
                         projected["text_preview"] = params["delta"][:500]
+                    if method == "thread/tokenUsage/updated":
+                        usage = _token_usage(params.get("tokenUsage"))
+                        if usage:
+                            projected["usage"] = usage
                     if method == "turn/completed":
                         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
                         projected["turn_status"] = str(turn.get("status", "unknown"))[:80]
@@ -193,24 +274,27 @@ class CodexAppServer:
                             last_error_message = projected["error_message"]
                         failed = str(turn.get("status", "completed")) not in {"completed", "done"}
                         completed = True
+                        completion_grace_deadline = time.monotonic() + 0.25
                     elif method == "error":
                         error = params.get("error") if isinstance(params.get("error"), dict) else params
                         projected["error_type"] = str(error.get("errorType") or error.get("type") or "unknown")[:120]
                         projected["error_message"] = str(error.get("message") or "")[:500]
                         last_error_message = projected["error_message"]
                     event_handler(projected)
-                if completed:
+                if completed and completion_grace_deadline is None:
                     break
             if not completed and time.monotonic() > deadline:
-                return AppServerResult(False, thread_id, turn_id, "".join(text_parts), -1, "timeout", last_error_message)
+                return AppServerResult(False, thread_id, turn_id, "".join(text_parts), -1, "timeout", last_error_message, usage, policy_receipt)
             return AppServerResult(
                 not failed and bool("".join(text_parts).strip()),
                 thread_id,
                 turn_id,
                 "".join(text_parts),
                 0 if not failed else 1,
-                None if not failed else "codex_turn_failed",
+                None if not failed else failure_class or "codex_turn_failed",
                 last_error_message,
+                usage,
+                policy_receipt,
             )
         finally:
             if process.poll() is None:

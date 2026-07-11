@@ -441,7 +441,7 @@ class ExecutorService:
                 "generation": int(durable_before.get("generation", 1)) + 1,
                 "execution_channel": durable_before.get("execution_channel"),
             }
-            for key in ("codex_threads", "provider_sessions", "token_usage", "started_at"):
+            for key in ("codex_threads", "effective_policies", "provider_sessions", "token_usage", "started_at"):
                 if durable_before.get(key):
                     patch[key] = durable_before[key]
             mutate_durable(run_root, patch, writer="gate-resume-merge")

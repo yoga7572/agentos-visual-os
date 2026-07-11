@@ -60,6 +60,34 @@ def _fake_codex(tmp_path: Path) -> Path:
     return path
 
 
+def _fake_codex_app_server(tmp_path: Path) -> Path:
+    path = tmp_path / "fake-codex-app-server"
+    path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,re,sys\n"
+        "args=sys.argv[1:]\n"
+        "if args[:2]==['login','status']: raise SystemExit(0)\n"
+        "node='unknown'\n"
+        "for line in sys.stdin:\n"
+        " m=json.loads(line); method=m.get('method')\n"
+        " if method=='initialize': print(json.dumps({'id':m['id'],'result':{'userAgent':'fake-codex/1','platformFamily':'unix','platformOs':'macos'}}),flush=True)\n"
+        " elif method=='thread/start':\n"
+        "  model=m['params'].get('model') or 'gpt-5.4'\n"
+        "  print(json.dumps({'id':m['id'],'result':{'thread':{'id':'thread-'+node},'approvalPolicy':'on-request','approvalsReviewer':'user','sandbox':{'type':'workspaceWrite','writableRoots':[],'networkAccess':False},'model':model}}),flush=True)\n"
+        " elif method=='turn/start':\n"
+        "  prompt=m['params']['input'][0]['text']; match=re.search(r'^Node id: ([A-Za-z0-9_-]+)$',prompt,re.M); node=match.group(1) if match else 'unknown'\n"
+        "  print(json.dumps({'id':m['id'],'result':{'turn':{'id':'turn-'+node}}}),flush=True)\n"
+        "  text='# PASS\\n\\nEvidence satisfies the goal.\\n' if node=='critic_review' else '# '+node+'\\n\\nNode output.\\n'\n"
+        "  print(json.dumps({'method':'item/agentMessage/delta','params':{'threadId':'thread-'+node,'turnId':'turn-'+node,'delta':text}}),flush=True)\n"
+        "  usage={'inputTokens':13,'cachedInputTokens':4,'outputTokens':7,'reasoningOutputTokens':2,'totalTokens':22}\n"
+        "  print(json.dumps({'method':'thread/tokenUsage/updated','params':{'threadId':'thread-'+node,'turnId':'turn-'+node,'tokenUsage':{'last':usage,'total':usage}}}),flush=True)\n"
+        "  print(json.dumps({'method':'turn/completed','params':{'threadId':'thread-'+node,'turn':{'id':'turn-'+node,'status':'completed'}}}),flush=True)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+    return path
+
+
 def _service(tmp_path: Path, *, mode: str = "ok") -> tuple[ExecutorService, Path, Path]:
     project = tmp_path / "project"
     project.mkdir()
@@ -333,6 +361,42 @@ def test_fake_codex_completes_multilayer_dag_and_durable_truth(tmp_path):
     stream = (service.store.goal_dir(goal_id) / "stream.ndjson").read_text()
     assert "thread.started" in stream and "turn.completed" in stream
     assert "SECRET" not in stream
+
+
+def test_app_server_codex_usage_and_effective_policy_are_persisted_in_durable(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+    fake = _fake_codex_app_server(tmp_path)
+    service = ExecutorService(
+        ExecutorConfig(
+            data_root=tmp_path / "platform",
+            agentos_root=ENGINE_ROOT,
+            allowed_project_roots=(tmp_path,),
+            codex_channel_enabled=True,
+            codex_bin=str(fake),
+            codex_adapter="app-server",
+            codex_sandbox="workspace-write",
+            codex_model="gpt-5.4",
+            reaper_enabled=False,
+        )
+    )
+    goal_id = _prepare_goal(service, project)
+
+    service.dispatch(goal_id, "codex")
+    goal = _wait_for_state(service, goal_id, {"COMPLETED", "FAILED", "CRASHED"})
+
+    assert goal["state"] == "COMPLETED"
+    runtime = goal["runtime"]
+    assert runtime["token_usage"]["root_a"]["total_tokens"] == 22
+    assert runtime["token_usage"]["critic_review"]["input_tokens"] == 13
+    assert runtime["effective_policies"]["root_a"]["unsupported"] == []
+    assert runtime["effective_policies"]["root_a"]["effective_policy"]["sandbox"] == "workspace-write"
+    assert runtime["node_status"]["status_writer"] == "done"
+    assert runtime["next_action"]["kind"] == "done"
+    run_root = Path(runtime["run_root"])
+    assert (run_root / "root_a.md").stat().st_size > 0
+    assert (run_root / "critic_review.md").stat().st_size > 0
 
 
 def test_fake_codex_runs_root_layer_concurrently(tmp_path):

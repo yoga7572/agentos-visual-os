@@ -1311,7 +1311,16 @@ class CodexJobManager:
             with self._mutex:
                 stopped = goal_id in self._stop_requested
             if stopped:
-                return {"ok": False, "stopped": True, "node_id": node_id, "provider": "codex", "session_id": result.thread_id, "thread_id": result.thread_id}
+                return {
+                    "ok": False,
+                    "stopped": True,
+                    "node_id": node_id,
+                    "provider": "codex",
+                    "session_id": result.thread_id,
+                    "thread_id": result.thread_id,
+                    "usage": result.usage,
+                    "policy_receipt": result.policy_receipt,
+                }
             if not result.ok:
                 return {
                     "ok": False,
@@ -1321,6 +1330,8 @@ class CodexJobManager:
                     "provider": "codex",
                     "session_id": result.thread_id,
                     "thread_id": result.thread_id,
+                    "usage": result.usage,
+                    "policy_receipt": result.policy_receipt,
                 }
             temp_root = run_root / "_codex"
             temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1332,9 +1343,26 @@ class CodexJobManager:
             except OSError:
                 pass
             self._append_stream(goal_id, {"ts": utc_now(), "kind": "codex_node_completed", "provider": "codex", "adapter": "app-server", "node_id": node_id, "artifact_sha256": artifact["sha256"], "thread_id": result.thread_id})
-            return {"ok": True, "return_code": 0, "node_id": node_id, "artifact": artifact, "provider": "codex", "session_id": result.thread_id, "thread_id": result.thread_id}
+            return {
+                "ok": True,
+                "return_code": 0,
+                "node_id": node_id,
+                "artifact": artifact,
+                "provider": "codex",
+                "session_id": result.thread_id,
+                "thread_id": result.thread_id,
+                "usage": result.usage,
+                "policy_receipt": result.policy_receipt,
+            }
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            return {"ok": False, "error_class": exc.__class__.__name__, "node_id": node_id, "provider": "codex"}
+            return {
+                "ok": False,
+                "error_class": exc.__class__.__name__,
+                "node_id": node_id,
+                "provider": "codex",
+                "usage": {},
+                "policy_receipt": {},
+            }
         finally:
             with self._mutex:
                 self._processes.get(goal_id, {}).pop(node_id, None)
@@ -1489,6 +1517,7 @@ class CodexJobManager:
             "provider_sessions",
             "codex_threads",
             "token_usage",
+            "effective_policies",
             "heartbeat_at",
             "last_error",
             "next_action",
@@ -1631,6 +1660,8 @@ class CodexJobManager:
                         durable.setdefault("codex_threads", {})[node_id] = result["thread_id"]
                     if result.get("usage"):
                         durable.setdefault("token_usage", {})[node_id] = result["usage"]
+                    if result.get("policy_receipt"):
+                        durable.setdefault("effective_policies", {})[node_id] = result["policy_receipt"]
                     if result.get("ok"):
                         statuses[node_id] = "done"
                     else:
@@ -1671,6 +1702,7 @@ class CodexJobManager:
                                 "provider_sessions",
                                 "codex_threads",
                                 "token_usage",
+                                "effective_policies",
                                 writer="lane-degradation",
                             )
                         except (OSError, ValueError) as exc:
@@ -1708,6 +1740,7 @@ class CodexJobManager:
                     "provider_sessions",
                     "codex_threads",
                     "token_usage",
+                    "effective_policies",
                     writer="layer-complete",
                 )
 
@@ -1769,6 +1802,7 @@ class CodexJobManager:
                 "provider_sessions",
                 "codex_threads",
                 "token_usage",
+                "effective_policies",
                 "pending_gates",
                 "paused_envelope_path",
                 "heartbeat_at",

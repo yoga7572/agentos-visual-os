@@ -61,6 +61,7 @@ MUTABLE_FIELDS = {
     "current_layer",
     "current_nodes",
     "execution_channel",
+    "effective_policies",
     "generation",
     "health",
     "heartbeat_at",
@@ -80,7 +81,7 @@ MUTABLE_FIELDS = {
     "token_usage",
     "workflow_run_id",
 }
-MERGE_FIELDS = {"artifacts", "codex_threads", "node_status", "provider_sessions", "token_usage"}
+MERGE_FIELDS = {"artifacts", "codex_threads", "effective_policies", "node_status", "provider_sessions", "token_usage"}
 WRITER_RE = re.compile(r"^[a-z0-9_.-]{1,80}$")
 
 

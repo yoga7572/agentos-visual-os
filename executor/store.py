@@ -271,6 +271,7 @@ class GoalStore:
             "codex_threads": durable.get("codex_threads") if isinstance(durable.get("codex_threads"), dict) else {},
             "provider_sessions": durable.get("provider_sessions") if isinstance(durable.get("provider_sessions"), dict) else {},
             "token_usage": durable.get("token_usage") if isinstance(durable.get("token_usage"), dict) else {},
+            "effective_policies": durable.get("effective_policies") if isinstance(durable.get("effective_policies"), dict) else {},
             "last_error": {
                 "at": last_error.get("at"),
                 "node_id": last_error.get("node_id"),
