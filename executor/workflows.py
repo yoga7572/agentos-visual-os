@@ -8,7 +8,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from executor.app_server import CodexAppServer
+from executor.dispatcher import event_envelope
 from executor.io import atomic_write_bytes, atomic_write_json, sha256_file, utc_now
+from executor.profile_context import ProfileContextProvider
 from server.redact import redact_json, redact_string
 
 
@@ -68,9 +71,14 @@ def _replace(value: Any, replacements: dict[str, str]) -> Any:
 
 
 class WorkflowTemplateRenderer:
-    def __init__(self, template_root: Path = TEMPLATE_ROOT) -> None:
+    def __init__(
+        self,
+        template_root: Path = TEMPLATE_ROOT,
+        profile_context: ProfileContextProvider | None = None,
+    ) -> None:
         self.template_root = template_root
         self.alias_path = template_root / "model-aliases.json"
+        self.profile_context = profile_context or ProfileContextProvider(Path("/nonexistent"), enabled=False)
 
     def _load_json(self, path: Path) -> dict[str, Any]:
         if path.is_symlink() or not path.is_file() or not path.resolve(strict=True).is_relative_to(self.template_root.resolve(strict=True)):
@@ -261,6 +269,7 @@ class WorkflowTemplateRenderer:
             "When source code is in scope, trace live call sites before labeling a path current or retired, and name the exact enforcement primitive instead of grouping distinct controls.",
             "Do not infer chronology from relative dates unless an authoritative current date is present in the declared inputs.",
         ]
+        profile_subject = str(params.get("topic") or params.get("target") or params.get("objective") or "")
 
         if template["kind"] == "fanout":
             subject_key = "topic" if template_id == "deep-research" else "target"
@@ -509,6 +518,7 @@ class WorkflowTemplateRenderer:
             goal = f"{template['label']}：{params['objective']}（round {params['round_number']}/{params['max_rounds']}）"
             degradation = "fail_fast"
 
+        profile_injection = self._inject_profile_context(nodes, profile_subject)
         common_workdir = Path(os.path.commonpath([project_root, run_root])).resolve(strict=True)
         for node in nodes:
             if node.get("agent", {}).get("type") == "codex-runner":
@@ -543,11 +553,43 @@ class WorkflowTemplateRenderer:
             "project_root": str(project_root),
             "execution": "per-node-provider-adapter",
             "parallel_write_forbidden": True,
+            "profile_injection": profile_injection,
         }
         if template["kind"] == "bounded-loop-round":
             metadata["prior_artifact_sources"] = params["prior_artifacts"]
         return plan, metadata
 
+    def _inject_profile_context(self, nodes: list[dict[str, Any]], subject: str) -> dict[str, Any]:
+        style_constraints, style_keys = self.profile_context.style_constraints()
+        relevance_constraints, relevance_keys = self.profile_context.relevance_constraints(subject)
+        style_nodes = []
+        relevance_nodes = []
+        metacognition_nodes = []
+        for node in nodes:
+            node_id = str(node.get("id") or "")
+            brief = node.get("brief") if isinstance(node.get("brief"), dict) else {}
+            constraints = brief.get("constraints") if isinstance(brief.get("constraints"), list) else []
+            if style_constraints and (node_id.startswith("synthesize") or node_id in {"critic_review", "completeness_decision"}):
+                constraints.extend(style_constraints)
+                style_nodes.append(node_id)
+            if relevance_constraints and (node_id.startswith("lane_") or node_id == "explore_round"):
+                constraints.extend(relevance_constraints)
+                relevance_nodes.append(node_id)
+            if node_id.startswith("synthesize") or node_id in {"completeness_decision"}:
+                constraints.extend(self.profile_context.metacognition_constraints())
+                metacognition_nodes.append(node_id)
+            brief["constraints"] = constraints
+            node["brief"] = brief
+        return {
+            "schema_version": "agentos.profile-injection.v1",
+            "enabled": bool(style_nodes or relevance_nodes),
+            "r2_mode": "filter-and-presentation-only",
+            "style_keys": style_keys,
+            "interest_keys": relevance_keys,
+            "style_nodes": style_nodes,
+            "relevance_nodes": relevance_nodes,
+            "metacognition_nodes": metacognition_nodes,
+        }
 
 def parameter_hash(parameters: dict[str, Any]) -> str:
     payload = json.dumps(redact_json(parameters), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -557,7 +599,12 @@ def parameter_hash(parameters: dict[str, Any]) -> str:
 class WorkflowOperator:
     def __init__(self, service: Any, renderer: WorkflowTemplateRenderer | None = None) -> None:
         self.service = service
-        self.renderer = renderer or WorkflowTemplateRenderer()
+        self.renderer = renderer or WorkflowTemplateRenderer(
+            profile_context=ProfileContextProvider(
+                service.config.profile_root,
+                enabled=service.config.profile_injection_enabled,
+            )
+        )
 
     def catalog(self) -> dict[str, Any]:
         return self.renderer.catalog()
@@ -593,8 +640,18 @@ class WorkflowOperator:
                     "created_at": utc_now(),
                     "parameter_sha256": parameter_hash(clean_params),
                     "approve_plan_requested": bool(approve_plan),
+                    "runtime_bindings": {
+                        str(node["id"]): self.service.bindings.resolve(str(node.get("agent", {}).get("type")))["profile"]
+                        for node in plan["nodes"]
+                    },
                 }
             )
+            handoff = self.service.handoffs.write_policy(goal_dir, plan, metadata["runtime_bindings"])
+            metadata["handoff_policy"] = {
+                "path": str(goal_dir / "handoff-policy.json"),
+                "commit_policy": handoff["commit_policy"],
+                "merge_policy": handoff["merge_policy"],
+            }
             prior_sources = metadata.get("prior_artifact_sources") if isinstance(metadata.get("prior_artifact_sources"), list) else []
             if prior_sources:
                 run_root = goal_dir / "runs" / created["runTag"]
@@ -702,10 +759,74 @@ class WorkflowOperator:
             )
             if live_id:
                 session = {"provider": provider, "session_id": live_id}
+        session_id = session.get("session_id") if isinstance(session, dict) else None
+        agent_type = str(node.get("agent", {}).get("type") or "")
+        binding = self.service.bindings.resolve(agent_type)
+        app_server_session = any(
+            row.get("kind") in {"codex_app_server", "codex_app_server_stderr", "codex_model_fallback"}
+            or row.get("schema_version") == "agentos.provider-event.v1"
+            for row in events
+        )
+        if provider == "claude" and session_id:
+            takeover = {"available": True, "mode": "terminal-escape-hatch", "argv": [str(self.service.config.claude_bin), "--resume", session_id], "state_ssot": "goal/node/artifact/gate"}
+        elif provider == "codex" and session_id and app_server_session:
+            takeover = {"available": True, "mode": "terminal-escape-hatch", "argv": [str(self.service.config.codex_bin), "resume", "--include-non-interactive", "-C", str(goal["project_root"]), session_id], "state_ssot": "goal/node/artifact/gate"}
+        elif provider == "codex" and session_id:
+            takeover = {"available": False, "reason": "legacy_ephemeral_thread"}
+        else:
+            takeover = {"available": False, "reason": "session_not_started"}
         return {
             "goal_id": goal_id,
             "node_id": node_id,
             "provider": provider,
             "session": session,
+            "binding": binding["profile"],
+            "takeover": takeover,
+            "review_available": provider == "codex" and bool(session_id) and app_server_session,
             "events": events[-bounded_limit:],
         }
+
+    def review_node(self, goal_id: str, node_id: str, prompt: str) -> dict[str, Any]:
+        clean_prompt = _safe_text(prompt, name="review_prompt", limit=4000)
+        drilldown = self.node_events(goal_id, node_id, limit=20)
+        session = drilldown.get("session") if isinstance(drilldown.get("session"), dict) else {}
+        if drilldown.get("provider") != "codex" or not isinstance(session.get("session_id"), str):
+            raise ValueError("single-lane review currently requires a persisted Codex app-server thread")
+        if drilldown.get("review_available") is not True:
+            raise ValueError("single-lane review is unavailable for a legacy ephemeral Codex thread")
+        goal = self.service.store.get(goal_id, include_plan=True)
+        plan = goal.get("plan") or {}
+        run_root = self.service.store.goal_dir(goal_id) / "runs" / str(plan.get("runTag"))
+        review_id = f"{node_id}-review-{utc_now().replace(':', '').replace('-', '')[:15]}"
+        app = CodexAppServer(
+            self.service.config.codex_bin,
+            project_root=Path(goal["project_root"]),
+            run_root=run_root,
+            sandbox="read-only",
+            model=self.service.config.codex_model or "gpt-5.4",
+        )
+
+        def record(raw: dict[str, Any]) -> None:
+            row = event_envelope(
+                goal_id=goal_id,
+                node_id=node_id,
+                provider="codex",
+                event_type=str(raw.get("event_type") or raw.get("kind") or "review"),
+                session_id=session["session_id"],
+                payload={"review_id": review_id, **raw},
+            )
+            row.update({"kind": "single_lane_review", "node_id": node_id, "review_id": review_id})
+            self.service.codex_jobs._append_stream(goal_id, row)
+
+        result = app.run_turn(
+            "Single-lane review only. Do not edit files or affect other nodes.\n\n" + clean_prompt,
+            timeout_s=600,
+            approval_handler=lambda _method, _params: "decline",
+            event_handler=record,
+            resume_thread_id=session["session_id"],
+        )
+        if not result.ok or not result.final_text.strip():
+            raise ValueError(f"single-lane review failed: {result.error_class or 'provider_error'}")
+        target = run_root / "_reviews" / f"{review_id}.md"
+        atomic_write_bytes(target, result.final_text.rstrip().encode("utf-8") + b"\n")
+        return {"review_id": review_id, "node_id": node_id, "thread_id": result.thread_id, "artifact_path": str(target), "sha256": sha256_file(target)}

@@ -40,6 +40,8 @@ const state = {
   operatorMetadata: null,
   operatorNodeId: "",
   operatorSession: null,
+  memoryProposals: { proposals: [], pending_count: 0 },
+  profileProposals: { proposals: [], pending_count: 0 },
 };
 
 function safeText(value, fallback = "") {
@@ -479,11 +481,35 @@ function renderOperatorSession(payload = state.operatorSession) {
   const title = document.getElementById("operatorSessionTitle");
   const identity = document.getElementById("operatorSessionIdentity");
   const root = document.getElementById("operatorSessionEvents");
+  const actions = document.getElementById("operatorSessionActions");
   const nodeId = visibleText(payload?.node_id, "点一个节点下钻");
   if (title) title.textContent = nodeId;
   if (identity) identity.textContent = payload?.session?.session_id
     ? `${visibleText(payload.provider)} / ${visibleText(payload.session.session_id)}`
     : `${visibleText(payload?.provider, "provider pending")} / 尚未绑定 session id`;
+  replaceSafely(actions, "session 操作异常", (container) => {
+    const takeover = payload?.takeover;
+    let hasAction = false;
+    if (takeover?.available && Array.isArray(takeover.argv)) {
+      hasAction = true;
+      container.append(button("复制终端接管命令", "secondary-action", async () => {
+        await navigator.clipboard.writeText(takeover.argv.map((part) => JSON.stringify(String(part))).join(" "));
+        showToast("接管命令已复制；终端只是逃生舱，任务图仍是真值");
+      }));
+    }
+    if (payload?.review_available === true && payload?.session?.session_id) {
+      hasAction = true;
+      container.append(button("单路追问 / review", "secondary-action", async () => {
+        const prompt = window.prompt("只追问当前节点；其余节点不动：");
+        if (!safeText(prompt).trim()) return;
+        const result = await writeApi(`/api/operator/runs/${state.selectedGoalId}/nodes/${encodeURIComponent(payload.node_id)}/review`, "POST", { prompt });
+        showToast(`单路 review 已落产物 ${visibleText(result.review_id)}`);
+        state.operatorSession = await readApi(`/api/operator/runs/${state.selectedGoalId}/nodes/${encodeURIComponent(payload.node_id)}/session?limit=500`);
+        renderOperatorSession();
+      }));
+    }
+    if (!hasAction) container.append(el("small", "", "session 启动后开放接管与单路 review"));
+  });
   replaceSafely(root, "session 事件异常", (container) => {
     const events = Array.isArray(payload?.events) ? payload.events : [];
     if (!events.length) return container.append(el("div", "empty-block", "节点尚未启动或还没有结构化事件。gate 未批准时这里必须保持空。"));
@@ -715,12 +741,124 @@ function renderAssets() {
   if (limits) limits.textContent = visibleText((assets.limitations || [])[0], "无额外限制声明");
 }
 
+async function refreshCompanionProposals() {
+  const [memory, profile] = await Promise.allSettled([
+    readApi("/api/companion/memory-proposals"),
+    readApi("/api/companion/profile-proposals"),
+  ]);
+  if (memory.status === "fulfilled") state.memoryProposals = memory.value;
+  if (profile.status === "fulfilled") state.profileProposals = profile.value;
+}
+
+function memoryProposalCard(proposal) {
+  const card = el("article", "proposal-card memory-proposal");
+  const top = el("div", "goal-card-top");
+  top.append(badge("memory draft", "warn"), el("code", "goal-id", visibleText(proposal?.goal_id, "goal")));
+  card.append(top, el("h3", "", visibleText(proposal?.title, "待批蒸馏卡")));
+  const items = Array.isArray(proposal?.items) ? proposal.items : [];
+  for (const item of items) {
+    const row = el("label", "proposal-edit-row");
+    const toggle = el("input", "proposal-item-toggle");
+    toggle.type = "checkbox";
+    toggle.checked = true;
+    toggle.dataset.itemId = visibleText(item?.id, "");
+    const body = el("span", "proposal-edit-body");
+    const editor = el("textarea", "proposal-item-text");
+    editor.rows = 3;
+    editor.value = safeText(item?.text);
+    const sources = (Array.isArray(item?.provenance) ? item.provenance : [])
+      .map((source) => `${visibleText(source?.artifact_path, "source")} · ${visibleText(source?.sha256, "sha").slice(0, 12)}`)
+      .join(" / ");
+    body.append(el("code", "proposal-key", visibleText(item?.id, "item")), editor, el("small", "proposal-source", sources));
+    row.append(toggle, body);
+    card.append(row);
+  }
+  const rationale = el("textarea", "proposal-rationale");
+  rationale.rows = 2;
+  rationale.placeholder = "拒绝理由（拒绝时至少 8 字）";
+  const actions = el("div", "micro-actions");
+  actions.append(button("改后批准", "approve-action", async () => {
+    const edited = [...card.querySelectorAll(".proposal-edit-row")]
+      .filter((row) => row.querySelector(".proposal-item-toggle")?.checked)
+      .map((row) => ({
+        id: row.querySelector(".proposal-item-toggle")?.dataset.itemId,
+        text: row.querySelector(".proposal-item-text")?.value,
+      }));
+    if (!edited.length || edited.some((item) => safeText(item.text).trim().length < 8)) return showToast("至少保留一条完整增量", true);
+    try {
+      await writeApi(`/api/companion/memory-proposals/${encodeURIComponent(proposal.proposal_id)}/approve`, "POST", { approved_by: "user", edited_items: edited });
+      await refreshCompanionProposals();
+      renderHarvest();
+      showToast("蒸馏卡已人工批准并写入 agentOS 专属 memory");
+    } catch (error) { showToast(error.message, true); }
+  }));
+  actions.append(button("拒绝", "danger-outline", async () => {
+    if (safeText(rationale.value).trim().length < 8) return showToast("先写具体拒绝理由", true);
+    try {
+      await writeApi(`/api/companion/memory-proposals/${encodeURIComponent(proposal.proposal_id)}/reject`, "POST", { rejected_by: "user", rationale: rationale.value });
+      await refreshCompanionProposals();
+      renderHarvest();
+      showToast("蒸馏卡已拒绝并归档");
+    } catch (error) { showToast(error.message, true); }
+  }));
+  card.append(rationale, actions);
+  return card;
+}
+
+function profileProposalCard(proposal) {
+  const patch = proposal?.patch || {};
+  const card = el("article", "proposal-card profile-proposal");
+  const top = el("div", "goal-card-top");
+  top.append(badge(proposal?.manual_only ? "kernel · manual" : "observed", proposal?.manual_only ? "bad" : "warn"), el("code", "goal-id", visibleText(proposal?.proposal_id, "proposal")));
+  card.append(top, el("h3", "", `${visibleText(patch?.op, "op")} · ${visibleText(patch?.field, "field")}/${visibleText(patch?.key, "key")}`));
+  card.append(el("p", "proposal-value", visibleText(patch?.value, "deprecate")), el("p", "goal-meta", visibleText(proposal?.reason, "无提案理由")), el("small", "proposal-source", `source · ${visibleText(patch?.source, "unknown")}`));
+  if (proposal?.manual_only) {
+    card.append(el("div", "kernel-warning", "这条涉及 kernel。审批流不会写 activity.jsonl，请用户手动修改。"));
+    return card;
+  }
+  const rationale = el("textarea", "proposal-rationale");
+  rationale.rows = 2;
+  rationale.placeholder = "拒绝理由（拒绝时至少 8 字）";
+  const actions = el("div", "micro-actions");
+  actions.append(button("批准画像", "approve-action", async () => {
+    try {
+      await writeApi(`/api/companion/profile-proposals/${encodeURIComponent(proposal.proposal_id)}/approve`, "POST", { approved_by: "user" });
+      await refreshCompanionProposals();
+      renderHarvest();
+      showToast("画像提案已带 approved_by=user 落流水并 rebuild");
+    } catch (error) { showToast(error.message, true); }
+  }));
+  actions.append(button("拒绝", "danger-outline", async () => {
+    if (safeText(rationale.value).trim().length < 8) return showToast("先写具体拒绝理由", true);
+    try {
+      await writeApi(`/api/companion/profile-proposals/${encodeURIComponent(proposal.proposal_id)}/reject`, "POST", { rejected_by: "user", rationale: rationale.value });
+      await refreshCompanionProposals();
+      renderHarvest();
+      showToast("画像提案已拒绝并归档");
+    } catch (error) { showToast(error.message, true); }
+  }));
+  card.append(rationale, actions);
+  return card;
+}
+
 function renderHarvest() {
   const queue = document.getElementById("harvestQueue");
   const goals = (state.cockpit.goals || []).filter((goal) => effectiveState(goal) === "COMPLETED" && goal.state !== "FILED");
   replaceSafely(queue, "沉淀队列异常", (root) => {
     for (const goal of goals) cardSafely(root, "goal 数据异常", () => goalCard(goal, "harvest"));
     if (!goals.length) root.append(el("div", "empty-block", "没有 completed-but-unfiled goal。"));
+  });
+  const memoryRoot = document.getElementById("memoryProposalList");
+  const memoryRows = (state.memoryProposals?.proposals || []).filter((row) => row?.status === "pending");
+  replaceSafely(memoryRoot, "蒸馏卡队列异常", (root) => {
+    for (const proposal of memoryRows) cardSafely(root, "蒸馏卡数据异常", () => memoryProposalCard(proposal));
+    if (!memoryRows.length) root.append(el("div", "empty-block", "没有待批蒸馏卡。"));
+  });
+  const profileRoot = document.getElementById("profileProposalList");
+  const profileRows = (state.profileProposals?.proposals || []).filter((row) => row?.status === "pending");
+  replaceSafely(profileRoot, "画像提案队列异常", (root) => {
+    for (const proposal of profileRows) cardSafely(root, "画像提案数据异常", () => profileProposalCard(proposal));
+    if (!profileRows.length) root.append(el("div", "empty-block", "没有待批画像提案。"));
   });
   const audit = document.getElementById("auditList");
   replaceSafely(audit, "审计线异常", (root) => {
@@ -884,6 +1022,7 @@ async function refreshBase() {
   if (fleet.status === "fulfilled") state.fleet = fleet.value;
   if (overview.status === "fulfilled") state.overview = overview.value;
   if (approvals.status === "fulfilled") state.approvals = approvals.value;
+  await refreshCompanionProposals();
   setConnection("executor", cockpit.status === "fulfilled", cockpit.status === "fulfilled" ? "write sidecar online" : "write sidecar offline");
   setConnection("panel", fleet.status === "fulfilled", fleet.status === "fulfilled" ? "read BFF online" : "read BFF offline");
   await hydrateGateMap();

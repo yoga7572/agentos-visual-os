@@ -17,7 +17,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from executor.app_server import CodexAppServer
 from executor.config import ExecutorConfig
+from executor.dispatcher import BindingRegistry, event_envelope
 from executor.document_archive import render_document_archive_report, run_document_archive_move
 from executor.io import append_ndjson, atomic_write_bytes, atomic_write_json, locked, read_json, sha256_file, utc_now
 from executor.reaper import process_birth_marker, process_identity
@@ -371,16 +373,41 @@ class CodexJobManager:
         self._auth_checked_at = 0.0
         self._claude_cache: dict[str, Any] | None = None
         self._claude_checked_at = 0.0
+        self.bindings = BindingRegistry()
+        self._completion_hook: Any = None
+
+    def set_completion_hook(self, hook: Any) -> None:
+        self._completion_hook = hook
+
+    def _notify_completion(self, goal_id: str) -> None:
+        if self._completion_hook is None:
+            return
+        try:
+            self._completion_hook(goal_id)
+        except Exception as exc:
+            self.store.record_event(
+                goal_id,
+                actor="system",
+                action="companion.memory_draft_failed",
+                result="error",
+                details={"error_class": exc.__class__.__name__},
+            )
+
+    def _codex_adapter(self) -> str:
+        return self.config.codex_adapter or str(self.bindings.resolve("codex-runner")["adapter"])
 
     def channel_status(self, *, force: bool = False) -> dict[str, Any]:
         enabled = self.config.codex_channel_enabled
         binary = shutil.which(self.config.codex_bin)
         sandbox_ok = self.config.codex_sandbox in SAFE_SANDBOXES
+        adapter = self._codex_adapter()
+        adapter_ok = adapter in {"exec", "app-server"}
         base = {
             "enabled": enabled,
             "binary_available": binary is not None,
             "authenticated": False,
             "sandbox": self.config.codex_sandbox,
+            "adapter": adapter,
             "ready": False,
         }
         if not enabled:
@@ -389,6 +416,8 @@ class CodexJobManager:
             return {**base, "reason": "codex_binary_missing"}
         if not sandbox_ok:
             return {**base, "reason": "unsafe_sandbox_rejected"}
+        if not adapter_ok:
+            return {**base, "reason": "codex_adapter_invalid"}
         with self._auth_mutex:
             now = time.monotonic()
             if not force and self._auth_cache is not None and now - self._auth_checked_at < AUTH_STATUS_TTL_SECONDS:
@@ -965,7 +994,9 @@ class CodexJobManager:
         with self._mutex:
             if goal_id in self._stop_requested:
                 return {"ok": False, "stopped": True, "node_id": node_id}
-        if node.get("agent", {}).get("type") == "claude":
+        agent_type = str(node.get("agent", {}).get("type") or "")
+        binding = self.bindings.resolve(agent_type)
+        if binding["provider"] == "claude":
             return self._run_claude_node(goal_id, plan, node, project_root, run_root, timeout_s)
         action = node.get("deterministic_action")
         if isinstance(action, dict):
@@ -994,6 +1025,10 @@ class CodexJobManager:
                 "artifact": artifact,
                 "error_class": report.get("error_class") or (None if report["success"] else "deterministic_action_failed"),
             }
+        if binding["provider"] != "codex":
+            return {"ok": False, "error_class": "provider_binding_unsupported", "node_id": node_id}
+        if self._codex_adapter() == "app-server":
+            return self._run_codex_app_node(goal_id, plan, node, project_root, run_root, timeout_s)
         temp_root = run_root / "_codex"
         temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         message_path = temp_root / f"{node_id}.{uuid.uuid4().hex}.last-message"
@@ -1119,6 +1154,180 @@ class CodexJobManager:
                     message_path.unlink()
             except OSError:
                 pass
+
+    def _runtime_approval(self, goal_id: str, node_id: str, run_root: Path, method: str, params: dict[str, Any]) -> str:
+        gate_id = f"{node_id[:42]}-rpc-{uuid.uuid4().hex[:8]}"
+        gates_root = run_root / "_gates"
+        gates_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        command = str(params.get("command") or "")
+        question = {
+            "schema_version": "agentos.gate-question.v1",
+            "gate_id": gate_id,
+            "gate_type": "m2-approval",
+            "question": "Codex requests permission during this node. Approve the exact request?",
+            "context_summary": (command or str(params.get("reason") or method))[:1600],
+            "options": [{"id": "approve", "label": "Approve once"}, {"id": "reject", "label": "Reject"}],
+            "asked_at": utc_now(),
+            "resume_mode": "inline-jsonrpc",
+            "node_id": node_id,
+            "request_method": method,
+        }
+        atomic_write_json(gates_root / f"{gate_id}.question.json", question)
+        durable_path = run_root / "_durable.json"
+        durable = read_json(durable_path)
+        durable.update(
+            {
+                "state": "paused",
+                "health": "waiting_human",
+                "pause_kind": "provider_approval",
+                "pending_gates": [gate_id],
+                "heartbeat_at": utc_now(),
+                "next_action": {"kind": "wait_for_answer", "reason": f"Codex app-server approval {gate_id}", "command_hint": ""},
+            }
+        )
+        self._write_durable(run_root, durable)
+        self.store.set_state(
+            goal_id,
+            "PAUSED_AT_GATE",
+            actor="system",
+            action="codex.app_server_approval_requested",
+            artifact_path=gates_root / f"{gate_id}.question.json",
+            details={"gate_id": gate_id, "node_id": node_id, "request_method": method},
+            force=True,
+        )
+        answer_path = gates_root / f"{gate_id}.answer.json"
+        while not answer_path.exists():
+            with self._mutex:
+                if goal_id in self._stop_requested:
+                    return "cancel"
+            time.sleep(0.2)
+        answer = read_json(answer_path, max_bytes=128 * 1024)
+        return "accept" if gate_decision_approved(answer.get("decision")) else "decline"
+
+    def _run_codex_app_node(
+        self,
+        goal_id: str,
+        plan: dict[str, Any],
+        node: dict[str, Any],
+        project_root: Path,
+        run_root: Path,
+        timeout_s: int,
+    ) -> dict[str, Any]:
+        node_id = str(node["id"])
+        sandbox = "read-only" if _node_is_read_only(node) else self.config.codex_sandbox
+        prompt = self._node_prompt(plan, node, run_root)
+        self._append_stream(goal_id, {"ts": utc_now(), "kind": "codex_node_started", "provider": "codex", "adapter": "app-server", "node_id": node_id})
+        preferred_model = self.config.codex_model or "gpt-5.4"
+        app = CodexAppServer(
+            self.config.codex_bin,
+            project_root=project_root,
+            run_root=run_root,
+            sandbox=sandbox,
+            # 0.144 advertises gpt-5.6-sol as default even when that model is
+            # unavailable to the active account; use the known portable lane.
+            model=preferred_model,
+        )
+
+        def project_event(raw: dict[str, Any]) -> None:
+            session_id = raw.get("thread_id") if isinstance(raw.get("thread_id"), str) else None
+            envelope = event_envelope(
+                goal_id=goal_id,
+                node_id=node_id,
+                provider="codex",
+                event_type=str(raw.get("event_type") or raw.get("kind") or "unknown"),
+                session_id=session_id,
+                payload=raw,
+            )
+            envelope.update({"kind": str(raw.get("kind") or "codex_app_server"), "node_id": node_id, "provider": "codex"})
+            if session_id:
+                envelope["thread_id"] = session_id
+                envelope["session_id"] = session_id
+            if isinstance(raw.get("text_preview"), str):
+                envelope["text_preview"] = redact_string(raw["text_preview"])
+            self._append_stream(goal_id, envelope)
+
+        def register_process(process: subprocess.Popen[str]) -> None:
+            with self._mutex:
+                self._processes.setdefault(goal_id, {})[node_id] = process
+                identity = process_identity(process.pid, node_id)
+                identity["provider"] = "codex"
+                identity["adapter"] = "app-server"
+                self._identities.setdefault(goal_id, {})[node_id] = identity
+                self._write_job_snapshot(goal_id)
+
+        try:
+            result = app.run_turn(
+                prompt,
+                timeout_s=timeout_s,
+                approval_handler=lambda method, params: self._runtime_approval(goal_id, node_id, run_root, method, params),
+                event_handler=project_event,
+                process_handler=register_process,
+            )
+            if (
+                not result.ok
+                and preferred_model != "gpt-5.4-mini"
+                and isinstance(result.error_message, str)
+                and "model is not supported" in result.error_message.lower()
+            ):
+                self._append_stream(
+                    goal_id,
+                    {
+                        "ts": utc_now(),
+                        "kind": "codex_model_fallback",
+                        "provider": "codex",
+                        "adapter": "app-server",
+                        "node_id": node_id,
+                        "from_model": preferred_model,
+                        "to_model": "gpt-5.4-mini",
+                        "reason": "account_model_unavailable",
+                    },
+                )
+                app = CodexAppServer(
+                    self.config.codex_bin,
+                    project_root=project_root,
+                    run_root=run_root,
+                    sandbox=sandbox,
+                    model="gpt-5.4-mini",
+                )
+                result = app.run_turn(
+                    prompt,
+                    timeout_s=timeout_s,
+                    approval_handler=lambda method, params: self._runtime_approval(goal_id, node_id, run_root, method, params),
+                    event_handler=project_event,
+                    process_handler=register_process,
+                )
+            with self._mutex:
+                stopped = goal_id in self._stop_requested
+            if stopped:
+                return {"ok": False, "stopped": True, "node_id": node_id, "provider": "codex", "session_id": result.thread_id, "thread_id": result.thread_id}
+            if not result.ok:
+                return {
+                    "ok": False,
+                    "error_class": result.error_class or "codex_app_server_failed",
+                    "return_code": result.return_code,
+                    "node_id": node_id,
+                    "provider": "codex",
+                    "session_id": result.thread_id,
+                    "thread_id": result.thread_id,
+                }
+            temp_root = run_root / "_codex"
+            temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            message_path = temp_root / f"{node_id}.{uuid.uuid4().hex}.last-message"
+            atomic_write_bytes(message_path, result.final_text.rstrip().encode("utf-8") + b"\n")
+            artifact = self._persist_node_output(node, run_root, message_path)
+            try:
+                message_path.unlink()
+            except OSError:
+                pass
+            self._append_stream(goal_id, {"ts": utc_now(), "kind": "codex_node_completed", "provider": "codex", "adapter": "app-server", "node_id": node_id, "artifact_sha256": artifact["sha256"], "thread_id": result.thread_id})
+            return {"ok": True, "return_code": 0, "node_id": node_id, "artifact": artifact, "provider": "codex", "session_id": result.thread_id, "thread_id": result.thread_id}
+        except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            return {"ok": False, "error_class": exc.__class__.__name__, "node_id": node_id, "provider": "codex"}
+        finally:
+            with self._mutex:
+                self._processes.get(goal_id, {}).pop(node_id, None)
+                self._identities.get(goal_id, {}).pop(node_id, None)
+                self._write_job_snapshot(goal_id)
 
     def _write_job_snapshot(self, goal_id: str) -> None:
         path = self.store.goal_dir(goal_id) / "codex-job.json"
@@ -1487,6 +1696,7 @@ class CodexJobManager:
                 details={"node_count": len(plan["nodes"]), "critic_count": len(critic_nodes)},
                 force=True,
             )
+            self._notify_completion(goal_id)
             outcome = "completed"
         except Exception as exc:  # Keep unexpected runner defects observable without persisting messages.
             if run_root is not None and durable is not None:

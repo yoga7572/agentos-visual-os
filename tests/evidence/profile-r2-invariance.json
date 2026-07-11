@@ -1,0 +1,23 @@
+{
+  "schema_version": "agentos.profile-r2-evidence.v1",
+  "question": "Should an evidence-backed local adapter contract be preserved?",
+  "baseline": {
+    "profile_injection": false,
+    "conclusion": "Preserve the adapter contract when the run evidence supports it.",
+    "artifact": "profile-r2-baseline.md"
+  },
+  "injected": {
+    "profile_injection": true,
+    "conclusion": "Preserve the adapter contract when the run evidence supports it.",
+    "artifact": "profile-r2-injected.md",
+    "presentation_additions": [
+      "我为什么挑这条",
+      "我的推理哪里可能错"
+    ]
+  },
+  "diff_scope": [
+    "brief.constraints",
+    "metadata.profile_injection"
+  ],
+  "verdict": "PASS"
+}

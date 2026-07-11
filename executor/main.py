@@ -7,7 +7,7 @@ import os
 import sys
 from collections import deque
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 sys.dont_write_bytecode = True
 
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from executor.service import ExecutorService
 from executor.remote import allowed_origins, client_is_trusted, execution_capacity, remote_access_status, trusted_write_networks
+from executor.dispatcher import cursor_status
 from server.redact import redact_json
 
 
@@ -126,6 +127,42 @@ class WorkflowRunRequest(StrictRequest):
     approve_plan: bool = False
 
 
+class NodeReviewRequest(StrictRequest):
+    prompt: str = Field(min_length=1, max_length=4000)
+
+
+class MemoryDraftRequest(StrictRequest):
+    goal_id: str = Field(min_length=7, max_length=64)
+
+
+class MemoryEditedItem(StrictRequest):
+    id: str = Field(min_length=14, max_length=14)
+    text: str = Field(min_length=8, max_length=1000)
+
+
+class MemoryApprovalRequest(StrictRequest):
+    approved_by: Literal["user"] = "user"
+    edited_items: list[MemoryEditedItem] | None = Field(default=None, min_length=1, max_length=12)
+
+
+class CompanionRejectRequest(StrictRequest):
+    rationale: str = Field(min_length=8, max_length=2000)
+    rejected_by: Literal["user"] = "user"
+
+
+class ProfileProposalRequest(StrictRequest):
+    field: str = Field(min_length=3, max_length=32)
+    key: str = Field(min_length=2, max_length=64)
+    value: str = Field(default="", max_length=1000)
+    source: str = Field(min_length=3, max_length=500)
+    reason: str = Field(min_length=8, max_length=1000)
+    op: Literal["add", "update", "deprecate"] = "add"
+
+
+class ProfileApprovalRequest(StrictRequest):
+    approved_by: Literal["user"] = "user"
+
+
 def create_app(service: ExecutorService | None = None) -> FastAPI:
     executor = service or ExecutorService()
     origins = allowed_origins(executor.config, panel_port=PANEL_PORT, executor_port=EXECUTOR_PORT)
@@ -185,6 +222,8 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
                 "codex_channel_enabled": executor.config.codex_channel_enabled,
                 "codex_channel": codex_channel,
                 "execution_channels": {"codex": codex_channel, "claude": claude_channel},
+                "runtime_bindings": executor.bindings.public_status(),
+                "cursor_channel": cursor_status(),
                 "default_execution_channel": "codex",
                 "reaper": executor.reaper.status(),
                 "launchd_observer": executor.launchd_observer.status(),
@@ -342,6 +381,51 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
     def assets():
         return payload(executor.assets.collect())
 
+    @app.get("/api/companion/memory-proposals")
+    def memory_proposals():
+        return payload(executor.companion_memory.list())
+
+    @app.post("/api/companion/memory-proposals/draft")
+    def draft_memory_proposal(body: MemoryDraftRequest):
+        return payload(executor.companion_memory.ensure_for_goal(body.goal_id) or {"status": "not_applicable"})
+
+    @app.post("/api/companion/memory-proposals/{proposal_id}/approve")
+    def approve_memory_proposal(proposal_id: str, body: MemoryApprovalRequest):
+        edited = [item.model_dump() for item in body.edited_items] if body.edited_items is not None else None
+        return payload(executor.companion_memory.approve(proposal_id, edited_items=edited, approved_by=body.approved_by))
+
+    @app.post("/api/companion/memory-proposals/{proposal_id}/reject")
+    def reject_memory_proposal(proposal_id: str, body: CompanionRejectRequest):
+        return payload(
+            executor.companion_memory.reject(
+                proposal_id,
+                rationale=body.rationale,
+                rejected_by=body.rejected_by,
+            )
+        )
+
+    @app.get("/api/companion/profile-proposals")
+    def profile_proposals():
+        return payload(executor.profile_proposals.list())
+
+    @app.post("/api/companion/profile-proposals")
+    def create_profile_proposal(body: ProfileProposalRequest):
+        return payload(executor.profile_proposals.create(**body.model_dump()))
+
+    @app.post("/api/companion/profile-proposals/{proposal_id}/approve")
+    def approve_profile_proposal(proposal_id: str, body: ProfileApprovalRequest):
+        return payload(executor.profile_proposals.approve(proposal_id, approved_by=body.approved_by))
+
+    @app.post("/api/companion/profile-proposals/{proposal_id}/reject")
+    def reject_profile_proposal(proposal_id: str, body: CompanionRejectRequest):
+        return payload(
+            executor.profile_proposals.reject(
+                proposal_id,
+                rationale=body.rationale,
+                rejected_by=body.rejected_by,
+            )
+        )
+
     @app.post("/api/actions/goals")
     def create_capability_action(body: CapabilityActionRequest):
         return payload(
@@ -382,6 +466,10 @@ def create_app(service: ExecutorService | None = None) -> FastAPI:
     @app.get("/api/operator/runs/{goal_id}/nodes/{node_id}/session")
     def operator_node_session(goal_id: str, node_id: str, limit: int = Query(300, ge=1, le=1000)):
         return payload(executor.operator.node_events(goal_id, node_id, limit=limit))
+
+    @app.post("/api/operator/runs/{goal_id}/nodes/{node_id}/review")
+    def operator_node_review(goal_id: str, node_id: str, body: NodeReviewRequest):
+        return payload(executor.operator.review_node(goal_id, node_id, body.prompt))
 
     @app.get("/api/knowledge/search")
     def knowledge_search(q: str = Query(..., min_length=2, max_length=500), limit: int = Query(8, ge=1, le=20)):

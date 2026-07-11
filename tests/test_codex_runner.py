@@ -72,6 +72,7 @@ def _service(tmp_path: Path, *, mode: str = "ok") -> tuple[ExecutorService, Path
         allowed_project_roots=(tmp_path,),
         codex_channel_enabled=True,
         codex_bin=str(fake),
+        codex_adapter="exec",
     )
     return ExecutorService(config), project, fake
 
@@ -158,6 +159,15 @@ def _wait_for_state(service: ExecutorService, goal_id: str, states: set[str], *,
             return goal
         time.sleep(0.02)
     raise AssertionError(f"goal did not reach {states}: {service.store.get(goal_id)['state']}")
+
+
+def _wait_until(predicate, *, timeout: float = 2) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition did not become true before timeout")
 
 
 def test_codex_argv_is_ephemeral_sandboxed_and_never_bypasses(tmp_path):
@@ -448,7 +458,7 @@ def test_fake_codex_fast_failure_never_sticks_at_running(tmp_path):
         "provider": "codex",
         "session_id": "thread-root_a",
     }
-    assert service.codex_jobs.status(goal_id) is None
+    _wait_until(lambda: service.codex_jobs.status(goal_id) is None, timeout=2)
 
 
 def test_plan_without_explicit_critic_is_rejected_before_approval(tmp_path):

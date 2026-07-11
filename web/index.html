@@ -90,6 +90,7 @@
               <strong id="operatorSessionTitle">点一个节点下钻</strong>
               <small id="operatorSessionIdentity">provider / session id</small>
             </div>
+            <div id="operatorSessionActions" class="operator-session-actions"></div>
             <div id="operatorSessionEvents" class="operator-session-events">
               <div class="empty-block">不是状态点：节点启动后，这里会出现结构化 text/tool/usage 事件和真实 session id。</div>
             </div>
@@ -282,6 +283,10 @@
             <textarea id="retroInput" rows="5" placeholder="具体复盘摘要（写卡时至少 8 字）"></textarea>
             <button type="submit" class="primary-action">写 memory card + seal 并标记 FILED</button>
           </form>
+        </div>
+        <div class="companion-grid">
+          <article class="surface companion-surface"><div class="panel-heading"><strong>蒸馏卡待批</strong><small>改后批准 · provenance 锁定</small></div><div id="memoryProposalList" class="proposal-list"></div></article>
+          <article class="surface companion-surface"><div class="panel-heading"><strong>画像提案待批</strong><small>observed 可批 · kernel 只提示手改</small></div><div id="profileProposalList" class="proposal-list"></div></article>
         </div>
         <article class="surface audit-surface"><div class="panel-heading"><strong>审计时间线</strong><small>append-only · actor / action / result</small></div><div id="auditList" class="audit-list"></div></article>
       </section>

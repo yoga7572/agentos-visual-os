@@ -8,8 +8,11 @@ from typing import Any
 from executor.assets import AssetInventory
 from executor.actions import ActionBridge
 from executor.codex_runner import CodexJobManager, gate_decision_approved
+from executor.companion_memory import CompanionMemoryProposals
 from executor.config import ExecutorConfig
 from executor.documents import DocumentGovernance
+from executor.dispatcher import BindingRegistry
+from executor.handoff import ArtifactHandoffController
 from executor.io import atomic_write_json, create_json_once, read_json, read_ndjson_tail, sha256_file, utc_now
 from executor.knowledge import KnowledgeService, WikiStagingWriter
 from executor.launchd import LaunchdObserver
@@ -17,6 +20,7 @@ from executor.memory import MemoryCardWriter
 from executor.notifications import NotificationDispatcher
 from executor.plans import ID_RE, validate_plan_safety
 from executor.prompting import PromptCoach
+from executor.profile_proposals import ProfileProposalStore
 from executor.runner import JobManager
 from executor.reaper import ProcessReaper
 from executor.store import GoalStore
@@ -34,9 +38,14 @@ class ExecutorService:
         self.assets = AssetInventory(self.config, self.store)
         self.actions = ActionBridge(self.store, self.assets)
         self.memory = MemoryCardWriter(self.config)
+        self.companion_memory = CompanionMemoryProposals(self.config, self.store, self.memory)
+        self.profile_proposals = ProfileProposalStore(self.config.profile_root)
+        self.codex_jobs.set_completion_hook(self.companion_memory.ensure_for_goal)
         self.wiki_staging = WikiStagingWriter(self.config)
         self.documents = DocumentGovernance(self.config, self.store)
         self.prompt_coach = PromptCoach()
+        self.bindings = BindingRegistry()
+        self.handoffs = ArtifactHandoffController()
         self.operator = WorkflowOperator(self)
         self.reaper = ProcessReaper(self.config, self.store, self.codex_jobs)
         self.launchd_observer = LaunchdObserver(self.config)
@@ -338,7 +347,7 @@ class ExecutorService:
         if answer_path.exists():
             raise ValueError("gate answer is append-only and already exists")
         effective = (goal.get("runtime") or {}).get("effective_state") or goal.get("state")
-        if effective != "PAUSED_AT_GATE":
+        if effective != "PAUSED_AT_GATE" and goal.get("state") != "PAUSED_AT_GATE":
             raise ValueError("goal is not paused at a gate")
         option_ids = {
             option.get("id")
@@ -361,6 +370,27 @@ class ExecutorService:
         durable_path = run_root / "_durable.json"
         durable_before = read_json(durable_path) if durable_path.exists() else None
         self.store.record_event(goal_id, actor="human", action="gate.answered", result="ok", artifact_path=answer_path, details={"gate_id": gate_id})
+        if question.get("resume_mode") == "inline-jsonrpc":
+            if isinstance(durable_before, dict):
+                durable_before.update(
+                    {
+                        "state": "running",
+                        "health": "ok",
+                        "pause_kind": None,
+                        "pending_gates": [],
+                        "heartbeat_at": utc_now(),
+                        "next_action": {"kind": "resume_provider", "reason": "app-server approval answer recorded", "command_hint": ""},
+                    }
+                )
+                atomic_write_json(durable_path, durable_before)
+            return self.store.set_state(
+                goal_id,
+                "RUNNING",
+                actor="system",
+                action="codex.app_server_approval_answered",
+                details={"gate_id": gate_id, "decision": answer["decision"]},
+                force=True,
+            )
         if not gate_decision_approved(answer["decision"]):
             if isinstance(durable_before, dict):
                 durable_before.update(
@@ -514,7 +544,7 @@ class ExecutorService:
         resolved = path.resolve(strict=True)
         if not resolved.is_file() or not resolved.is_relative_to(project_root):
             raise ValueError("completion evidence must be a file under project_root")
-        return self.store.set_state(
+        completed = self.store.set_state(
             goal_id,
             "COMPLETED",
             actor="human",
@@ -523,6 +553,17 @@ class ExecutorService:
             details={"evidence_path": str(resolved), "evidence_sha256": sha256_file(resolved)},
             force=True,
         )
+        try:
+            self.companion_memory.ensure_for_goal(goal_id)
+        except Exception as exc:
+            self.store.record_event(
+                goal_id,
+                actor="system",
+                action="companion.memory_draft_failed",
+                result="error",
+                details={"error_class": exc.__class__.__name__},
+            )
+        return completed
 
     def artifacts(self, goal_id: str) -> list[dict[str, Any]]:
         goal_dir = self.store.goal_dir(goal_id)

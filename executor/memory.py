@@ -11,6 +11,7 @@ from server.redact import redact_string
 
 
 GOAL_ID_RE = re.compile(r"^g-[a-z0-9-]{5,60}$")
+ITEM_ID_RE = re.compile(r"^k-[a-f0-9]{12}$")
 
 
 def _claude_project_key(path: Path) -> str:
@@ -36,7 +37,9 @@ class MemoryCardWriter:
             if root.is_symlink():
                 raise ValueError("memory root cannot be a symlink")
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
-            return root.resolve(strict=True)
+            resolved = root.resolve(strict=True)
+            self._reject_handwritten_root(resolved)
+            return resolved
         projects_root = Path.home() / ".claude" / "projects"
         projects_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         if projects_root.is_symlink():
@@ -52,7 +55,14 @@ class MemoryCardWriter:
         resolved = root.resolve(strict=True)
         if not resolved.is_relative_to(projects_root.resolve(strict=True)):
             raise ValueError("memory root escapes Claude projects root")
+        self._reject_handwritten_root(resolved)
         return resolved
+
+    @staticmethod
+    def _reject_handwritten_root(root: Path) -> None:
+        handwritten = Path.home() / ".claude" / "projects" / _claude_project_key(REPO_ROOT.parent) / "memory"
+        if root == handwritten.resolve(strict=False) or root.is_relative_to(handwritten.resolve(strict=False)):
+            raise ValueError("user handwritten project memory is never writable by AgentOS")
 
     def status(self, project_root: Path | None = None) -> dict[str, Any]:
         if not self.config.memory_write_enabled:
@@ -115,6 +125,78 @@ class MemoryCardWriter:
                 atomic_write_bytes(card_path, body)
             index = index_path.read_text(encoding="utf-8") if index_path.exists() else "# Memory Index\n"
             entry = f"- [{_safe_markdown_label(title)}]({card_path.name}) — {description}"
+            if f"]({card_path.name})" not in index:
+                atomic_write_bytes(index_path, (index.rstrip() + "\n" + entry + "\n").encode("utf-8"))
+        return {
+            "backend": "claude-project-memory",
+            "memory_key": slug,
+            "memory_md_path": str(card_path),
+            "index_path": str(index_path),
+        }
+
+    def write_distilled(self, goal: dict[str, Any], proposal: dict[str, Any]) -> dict[str, Any]:
+        if not self.config.memory_write_enabled:
+            raise ValueError("memory card writing is disabled")
+        goal_id = str(goal.get("goal_id") or "")
+        if not GOAL_ID_RE.fullmatch(goal_id) or proposal.get("goal_id") != goal_id:
+            raise ValueError("distilled card goal identity is invalid")
+        items = proposal.get("items") if isinstance(proposal.get("items"), list) else []
+        if not 1 <= len(items) <= 12:
+            raise ValueError("distilled card requires 1-12 approved items")
+        root = self.resolve_root(Path(str(goal["project_root"])))
+        slug = f"agentos-distilled-{goal_id}"
+        card_path = root / f"{slug}.md"
+        index_path = root / "MEMORY.md"
+        if card_path.is_symlink() or index_path.is_symlink():
+            raise ValueError("memory target cannot be a symlink")
+        title = _clean_inline(proposal.get("title") or goal.get("redacted_title"), 180) or goal_id
+        lines = [
+            "---",
+            f"name: {slug}",
+            f"description: {json.dumps(_clean_inline(title, 240), ensure_ascii=False)}",
+            "metadata:",
+            "  node_type: memory",
+            "  type: project",
+            "  origin: agentos-companion-approved",
+            f"  goal_id: {goal_id}",
+            f"  proposal_id: {proposal.get('proposal_id')}",
+            "---",
+            "",
+            f"# {_safe_markdown_label(title)}",
+            "",
+            f"- goal_id: `{goal_id}`",
+            f"- approved_at: `{proposal.get('approved_at') or utc_now()}`",
+            "",
+            "## 可复用增量",
+            "",
+        ]
+        for item in items:
+            item_id = str(item.get("id") or "")
+            text = _clean_inline(item.get("text"), 1000)
+            provenance = item.get("provenance") if isinstance(item.get("provenance"), list) else []
+            if not ITEM_ID_RE.fullmatch(item_id) or len(text) < 8 or not provenance:
+                raise ValueError("distilled item failed self-check")
+            lines.append(f"- [{item_id}] {text}")
+            for source in provenance:
+                if not isinstance(source, dict) or source.get("run_id") != goal_id or not source.get("artifact_path"):
+                    raise ValueError("distilled item provenance is invalid")
+                source_label = _clean_inline(source.get("artifact_path"), 500)
+                source_sha = _clean_inline(source.get("sha256"), 64)
+                lines.append(f"  - provenance: `{source_label}` · sha256 `{source_sha}`")
+                if source.get("url"):
+                    lines.append(
+                        f"  - external: {_clean_inline(source.get('url'), 1000)} · accessed `{_clean_inline(source.get('accessed_at'), 20)}`"
+                    )
+        body = ("\n".join(lines).rstrip() + "\n").encode("utf-8")
+        with locked(root / ".agentos-memory.lock"):
+            if card_path.exists():
+                existing = card_path.read_text(encoding="utf-8", errors="replace")
+                if f"proposal_id: {proposal.get('proposal_id')}" not in existing:
+                    raise ValueError("distilled memory filename collision")
+            else:
+                atomic_write_bytes(card_path, body)
+            index = index_path.read_text(encoding="utf-8") if index_path.exists() else "# Memory Index\n"
+            entry = f"- [{_safe_markdown_label(title)}]({card_path.name}) — approved distilled deltas from {goal_id}"
             if f"]({card_path.name})" not in index:
                 atomic_write_bytes(index_path, (index.rstrip() + "\n" + entry + "\n").encode("utf-8"))
         return {

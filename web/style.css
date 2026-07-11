@@ -207,6 +207,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .operator-session-head .eyebrow { color: var(--acid); }
 .operator-session-head strong { font: 650 20px/1.15 var(--serif); }
 .operator-session-head small { color: rgba(255,255,255,.5); font: 9px/1.4 var(--mono); overflow-wrap: anywhere; }
+.operator-session-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,.12); }
+.operator-session-actions .secondary-action { width: auto; padding: 7px 10px; color: var(--acid); border-color: rgba(204,255,59,.35); background: rgba(204,255,59,.05); }
 .operator-session-events { max-height: calc(100vh - 150px); overflow: auto; padding: 8px 16px 18px; }
 .operator-session-events .empty-block { color: rgba(255,255,255,.55); border-color: rgba(255,255,255,.2); background: rgba(255,255,255,.03); }
 .session-event { padding: 11px 2px; border-bottom: 1px solid rgba(255,255,255,.1); }
@@ -295,6 +297,18 @@ textarea { resize: vertical; line-height: 1.5; }
 .audit-surface { margin-top: 18px; }
 .audit-row { display: grid; grid-template-columns: 150px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .audit-row time { color: #777568; font: 9px var(--mono); }
+.companion-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+.companion-surface { min-width: 0; }
+.proposal-list { display: grid; gap: 12px; max-height: 760px; overflow: auto; }
+.proposal-card { display: grid; gap: 10px; padding: 15px; border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.48); }
+.proposal-card h3, .proposal-card p { margin: 0; }
+.proposal-edit-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; padding: 9px; border: 1px solid rgba(21,23,20,.1); border-radius: 11px; }
+.proposal-edit-row > input { width: auto; margin-top: 7px; accent-color: var(--cyan); }
+.proposal-edit-body { display: grid; gap: 6px; min-width: 0; }
+.proposal-item-text, .proposal-rationale { width: 100%; resize: vertical; }
+.proposal-key, .proposal-source { color: #777568; font: 9px/1.45 var(--mono); overflow-wrap: anywhere; }
+.proposal-value { padding: 10px; border-left: 3px solid var(--cyan); background: rgba(22,124,131,.07); line-height: 1.5; }
+.kernel-warning { padding: 10px; border: 1px solid rgba(140,46,38,.3); border-radius: 10px; color: var(--oxblood); background: rgba(140,46,38,.07); font-size: 12px; }
 
 .knowledge-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .knowledge-search { min-height: 420px; }
@@ -344,6 +358,7 @@ textarea { resize: vertical; line-height: 1.5; }
   .event-list { max-height: 520px; }
   .asset-metrics { grid-template-columns: repeat(3, 1fr); }
   .knowledge-grid { grid-template-columns: 1fr; }
+  .companion-grid { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 780px) {

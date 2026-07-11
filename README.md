@@ -59,7 +59,7 @@ AVOS_PORT=6897 AGENTOS_EXECUTOR_PORT=6898 ./cockpit.sh
 - **编排**：goal 脱敏入库，内嵌 mission-route 确定性规则，填充 research/implement/review/loop/ops 五类模板，DAG 审阅、JSON 高级编辑、批准与编译。
 - **观测**：节点状态、heartbeat、durable `next_action`、artifact 脱敏预览、append-only audit、Codex JSONL/Claude stream-json allowlist 投影；支持暂停/继续/停止和安全恢复准备。
 - **资产**：skills/MCP/hooks/trellis 的声明态与 30 天有界调用样本；每个可用能力都能一键生成待批准 goal。LaunchAgent 由 sidecar 采样 `launchctl print` 的白名单字段，并从启用时起记录退出状态变化。
-- **复盘**：completed-but-unfiled 队列、审计线、`seal.json` 与 Claude project `memory/<goal>.md` 真写回；可显式取消勾选退回 pointer-only。平台不改 settings/hooks。
+- **复盘**：completed-but-unfiled 队列、审计线、`seal.json`，以及两类人工审批队列。Critic PASS 的 completed run 自动起草带 provenance 的 delta 蒸馏卡；改后批准才写 agentOS 专属 memory。画像观察只进 proposals，observed 层批准后才带 `approved_by=user` 落 activity 流，kernel 永不由审批流落库。
 - **知识**：LLMwiki 优先走 QMD vector search，失败时明确降级 BM25；创建 goal 时最多取 3 条结果进入只读执行上下文。任意允许项目可显式构建隔离 QMD 向量索引，并按 frontmatter、正文 superseded/SSOT 标记和引用关系做分层体检。归档先生成不可逆 gate，批准后才由清单驱动 mover 执行。
 
 ## 真实状态边界
@@ -67,7 +67,9 @@ AVOS_PORT=6897 AGENTOS_EXECUTOR_PORT=6898 ./cockpit.sh
 - 编译器会在纯 compile 时初始化 `state=running` 的 durable ledger；平台额外维护 `READY_TO_LAUNCH`，不会把“编译过”显示成“正在执行”。
 - 每次人工批准都会固化不可变 `plan.vN.json + plan.vN.meta.json`；direct route 只有登记 project_root 内证据文件及 SHA 后才能进入 COMPLETED。
 - 普通 goal 的默认真执行通道仍是 `codex`。Operator 则按每个节点的 provider binding 调用 Claude 或 Codex：Claude 节点调用 `AGENTOS_CLAUDE_BIN` 指定的 CLI（`-p`）；只读节点使用 stream-json、`dontAsk` 和只读工具 allowlist。Codex 只读 research/review 节点强制 `-s read-only`，其他节点才使用配置的 sandbox。层内受 `limits.concurrency` 约束并发。
-- 当前 Codex A 路线仍使用 `exec --json --ephemeral`：UI 中的 Codex id 是本次真执行的 thread/correlation id，可下钻事件但不能恢复交互。可批准、可接管的持久会话需要后续切换 `codex app-server`；界面和文档不得把现状宣称为已可敲键接管。
+- Operator Codex 节点默认使用 `codex app-server --stdio`：`thread/start` 固化 `approvalPolicy=on-request` 与 `approvalsReviewer=user`，server request 会落成正常 gate，回答后沿同一 JSON-RPC turn 续跑。`AGENTOS_CODEX_ADAPTER=exec` 只保留为回退/测试兼容路径。
+- 本机 app-server 账号对模型可用性会动态拒绝：默认先试 `gpt-5.4`，只在明确 `model is not supported` 时 fail-closed 重开 `gpt-5.4-mini` thread；最终 PASS run 显式使用 mini。其他 provider/error 不会被伪装成 fallback 成功。
+- `executor/runtime-profiles.yaml` 是 provider binding registry；Claude stream、Codex JSON-RPC 与 Cursor 预留 ACP 都投影成 `agentos.provider-event.v1`。Codex thread 和 Claude session 均返回只作逃生舱的 terminal resume argv，SSOT 仍是 goal/node/artifact/gate；Codex 完成节点可在 tile 内只追问该 thread 并把结果落到 `_reviews/`。
 - Claude adapter 在启动含 Claude 节点的 DAG 前检查 reclaude CA、daemon PID、gateway health，并真跑 `reclaude -p "ping" --output-format json`；只有 `result.is_error=false` 才放行。headless 节点仍对 `result.is_error=true` fail closed，并保留 session id、`terminal_reason` 和 token usage。
 - Codex 通道只读复用现有用户认证/Provider 配置，不修改 `~/.codex/config.toml`；不会使用 `--ignore-user-config`、sandbox bypass 或 hook-trust bypass。认证探活丢弃 stdout/stderr，事件流只保留类型、item 元数据和 token 计数。
 - Claude manual/auto 保留为兼容通道。manual 生成明确标注“尚未执行”的 `Workflow({ scriptPath })` 信封；Operator 的 Claude provider 走 `AGENTOS_CLAUDE_BIN` 指定的 CLI。
@@ -90,12 +92,13 @@ AVOS_PORT=6897 AGENTOS_EXECUTOR_PORT=6898 ./cockpit.sh
 - `ops/tailscale-serve.sh`：默认只检查；只有 `apply` 加 `AGENTOS_REMOTE_APPROVED=YES` 才改变 Tailscale Serve。
 - `ops/verify-deployment.sh`：只读检查 launchd、两个 loopback 服务、QMD、Tailscale Serve 和近期 TCC/exit 126 痕迹；不会执行 load/apply/授权或发送通知。
 - `ops/remote-trigger-run.sh` + `ops/remotetrigger-preset.example.json`：RemoteTrigger 的 allowlist 启动脚手架；必须显式设置 `AGENTOS_REMOTE_TRIGGER_APPROVED=YES`，本轮未创建手机 trigger、未声称实机通过。
+- `/mobile.html` 是手机异步拍板页，只列 paused gate、理由输入与 approve/reject；同源 `/executor` 仍走 Tailscale 身份和 sidecar 写边界，不镜像 terminal。
 
 运行时配置模板是 `ops/agentos.env.example`，目标位置 `~/.agentos/cockpit.env`。`cockpit.sh` 只解析 allowlist 中的键，不执行该文件里的 shell。stage 脚本会在本机 node/qmd 可用时生成 launchd-safe QMD wrapper；手机访问时前端自动把 sidecar 定位到同源 `/executor`。
 
 注意：运行时与 compiler 搬出 Desktop 后可以启动，但读取仍位于 Desktop 的项目/fleet 数据仍受 launchd TCC 约束。要看完整 Desktop 数据，需要用户在系统设置授予相应 Full Disk Access；平台不会代授权。
 
-Cursor 本机版本为 `3.8.11`，低于调研要求的 `3.9.8`。Cursor ACP/Agent CLI adapter 只列为待升级实测，不计入已接通 provider。
+Cursor Desktop 本机版本为 `3.8.11`，低于调研要求的 `3.9.8`。`CursorACPAdapter` 与 registry 已 fail-closed 落地，升级前不会 spawn 或计入已接通 provider；Agent CLI/ACP handshake 仍待用户升级后实测。
 
 ## 数据布局
 
@@ -122,6 +125,8 @@ var/platform/
 ```
 
 启用真写回时默认写入 agentOS 专属目录：`~/.claude/projects/<project-key>/memory/agentos-<goal_id>.md` 和该目录自己的 `MEMORY.md`，不会沿父目录查找或改写用户主记忆索引。可用 `AGENTOS_MEMORY_ROOT` 显式覆盖；目标为 symlink 时 fail closed。
+
+伙伴 C1 另有两条受控写链：`var/platform/companion/memory-proposals/` 保存蒸馏卡 pending/approved/rejected；`var/profile/proposals/` 保存画像提案。浏览器写操作仍只走 6891 的受信网络/Origin/JSON/intent 四重边界。`ops/profile.py approve|reject` 是画像落流水的唯一实现，`var/profile/SOUL.md` 永不由代码写。模板只把 style 注入 synthesis/critic 的表达约束、把 interests 注入相关性 lane；objective/success/agent/verify 不随画像改变。
 
 权威 schema 在 `executor/schemas/`。运行数据全部 gitignored。
 

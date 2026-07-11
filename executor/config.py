@@ -34,6 +34,7 @@ class ExecutorConfig:
     claude_probe_timeout_s: float = 30.0
     codex_channel_enabled: bool = True
     codex_bin: str = "codex"
+    codex_adapter: str | None = None
     codex_sandbox: str = "workspace-write"
     codex_model: str | None = None
     reaper_enabled: bool = True
@@ -43,6 +44,9 @@ class ExecutorConfig:
     reaper_term_grace_s: float = 2.0
     memory_write_enabled: bool = True
     memory_root: Path | None = None
+    companion_writeback_enabled: bool = False
+    profile_root: Path = REPO_ROOT / "var" / "profile"
+    profile_injection_enabled: bool = False
     public_url: str | None = None
     public_origins: tuple[str, ...] = ()
     trusted_write_networks: tuple[str, ...] = ("127.0.0.0/8", "::1/128")
@@ -84,6 +88,7 @@ class ExecutorConfig:
             codex_channel_enabled=not os.environ.get("AGENTOS_CODEX_CHANNEL")
             or _enabled(os.environ.get("AGENTOS_CODEX_CHANNEL")),
             codex_bin=os.environ.get("AGENTOS_CODEX_BIN", "codex"),
+            codex_adapter=os.environ.get("AGENTOS_CODEX_ADAPTER") or None,
             codex_sandbox=os.environ.get("AGENTOS_CODEX_SANDBOX", "workspace-write"),
             codex_model=os.environ.get("AGENTOS_CODEX_MODEL") or None,
             reaper_enabled=not os.environ.get("AGENTOS_REAPER") or _enabled(os.environ.get("AGENTOS_REAPER")),
@@ -93,6 +98,11 @@ class ExecutorConfig:
             reaper_term_grace_s=float(os.environ.get("AGENTOS_REAPER_TERM_GRACE_S", "2")),
             memory_write_enabled=not os.environ.get("AGENTOS_MEMORY_WRITE") or _enabled(os.environ.get("AGENTOS_MEMORY_WRITE")),
             memory_root=Path(os.environ["AGENTOS_MEMORY_ROOT"]).expanduser() if os.environ.get("AGENTOS_MEMORY_ROOT") else None,
+            companion_writeback_enabled=not os.environ.get("AGENTOS_COMPANION_WRITEBACK")
+            or _enabled(os.environ.get("AGENTOS_COMPANION_WRITEBACK")),
+            profile_root=Path(os.environ.get("AGENTOS_PROFILE_ROOT", REPO_ROOT / "var" / "profile")).expanduser(),
+            profile_injection_enabled=not os.environ.get("AGENTOS_PROFILE_INJECTION")
+            or _enabled(os.environ.get("AGENTOS_PROFILE_INJECTION")),
             public_url=os.environ.get("AGENTOS_PUBLIC_URL") or None,
             public_origins=_csv(os.environ.get("AGENTOS_PUBLIC_ORIGINS")),
             trusted_write_networks=_csv(os.environ.get("AGENTOS_TRUSTED_WRITE_NETWORKS")) or ("127.0.0.0/8", "::1/128"),
