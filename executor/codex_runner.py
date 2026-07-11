@@ -21,6 +21,7 @@ from executor.app_server import CodexAppServer
 from executor.config import ExecutorConfig
 from executor.dispatcher import BindingRegistry, event_envelope
 from executor.document_archive import render_document_archive_report, run_document_archive_move
+from executor.durable import mutate_durable
 from executor.io import append_ndjson, atomic_write_bytes, atomic_write_json, locked, read_json, sha256_file, utc_now
 from executor.process_env import isolated_process_env
 from executor.reaper import process_birth_marker, process_identity
@@ -651,9 +652,12 @@ class CodexJobManager:
         except OSError:
             return
 
-    def _write_durable(self, run_root: Path, durable: dict[str, Any]) -> None:
-        durable["updated_at"] = utc_now()
-        atomic_write_json(run_root / "_durable.json", durable)
+    def _write_durable(self, run_root: Path, durable: dict[str, Any], *fields: str, writer: str = "runner") -> None:
+        if not fields:
+            raise ValueError("durable mutation must declare its fields")
+        committed = mutate_durable(run_root, {field: durable[field] for field in fields if field in durable}, writer=writer)
+        durable["updated_at"] = committed["updated_at"]
+        durable["sidecar_revision"] = committed["sidecar_revision"]
 
     def _safe_artifact_path(self, node: dict[str, Any], run_root: Path) -> Path:
         path = Path(str(node.get("outputs", {}).get("artifact_path", "")))
@@ -1180,19 +1184,18 @@ class CodexJobManager:
             "request_method": method,
         }
         atomic_write_json(gates_root / f"{gate_id}.question.json", question)
-        durable_path = run_root / "_durable.json"
-        durable = read_json(durable_path)
-        durable.update(
+        mutate_durable(
+            run_root,
             {
                 "state": "paused",
-                "health": "waiting_human",
-                "pause_kind": "provider_approval",
+                "health": "ok",
+                "pause_kind": "gate",
                 "pending_gates": [gate_id],
                 "heartbeat_at": utc_now(),
                 "next_action": {"kind": "wait_for_answer", "reason": f"Codex app-server approval {gate_id}", "command_hint": ""},
-            }
+            },
+            writer="provider-approval",
         )
-        self._write_durable(run_root, durable)
         self.store.set_state(
             goal_id,
             "PAUSED_AT_GATE",
@@ -1402,7 +1405,7 @@ class CodexJobManager:
         durable.update(
             {
                 "state": "paused",
-                "health": "waiting_human",
+                "health": "ok",
                 "pause_kind": "gate",
                 "current_nodes": [],
                 "pending_gates": [node["id"]],
@@ -1411,7 +1414,19 @@ class CodexJobManager:
                 "next_action": {"kind": "wait_for_answer", "reason": f"gate {node['id']} needs a human decision", "command_hint": ""},
             }
         )
-        self._write_durable(run_root, durable)
+        self._write_durable(
+            run_root,
+            durable,
+            "state",
+            "health",
+            "pause_kind",
+            "current_nodes",
+            "pending_gates",
+            "paused_envelope_path",
+            "heartbeat_at",
+            "next_action",
+            writer="gate",
+        )
         self.store.set_state(
             goal_id,
             "PAUSED_AT_GATE",
@@ -1429,13 +1444,13 @@ class CodexJobManager:
         durable.update(
             {
                 "state": "running",
-                "health": "stopped",
+                "health": "ok",
                 "current_nodes": [],
                 "heartbeat_at": utc_now(),
                 "next_action": {"kind": "resume_workflow", "reason": "operator stopped the Codex run; completed artifacts are durable", "command_hint": ""},
             }
         )
-        self._write_durable(run_root, durable)
+        self._write_durable(run_root, durable, "state", "health", "current_nodes", "node_status", "heartbeat_at", "next_action", writer="stop")
         self.store.set_state(goal_id, "STOPPED", actor="system", action="codex.run_stopped", force=True)
 
     def _finish_failed(
@@ -1451,7 +1466,7 @@ class CodexJobManager:
         durable.update(
             {
                 "state": "failed",
-                "health": "error",
+                "health": "ok",
                 "current_nodes": [],
                 "heartbeat_at": utc_now(),
                 "last_error": {
@@ -1463,7 +1478,22 @@ class CodexJobManager:
                 "next_action": {"kind": "inspect_failure", "reason": "a Codex node or artifact check failed", "command_hint": ""},
             }
         )
-        self._write_durable(run_root, durable)
+        self._write_durable(
+            run_root,
+            durable,
+            "state",
+            "health",
+            "current_nodes",
+            "node_status",
+            "artifacts",
+            "provider_sessions",
+            "codex_threads",
+            "token_usage",
+            "heartbeat_at",
+            "last_error",
+            "next_action",
+            writer="failure",
+        )
         self.store.set_state(
             goal_id,
             "FAILED",
@@ -1509,7 +1539,25 @@ class CodexJobManager:
                     "next_action": {"kind": "resume_workflow", "reason": "Codex DAG execution is active", "command_hint": ""},
                 }
             )
-            self._write_durable(run_root, durable)
+            self._write_durable(
+                run_root,
+                durable,
+                "state",
+                "health",
+                "pause_kind",
+                "pid",
+                "host",
+                "started_at",
+                "heartbeat_at",
+                "current_nodes",
+                "node_status",
+                "pending_gates",
+                "paused_envelope_path",
+                "last_error",
+                "execution_channel",
+                "next_action",
+                writer="run-start",
+            )
             concurrency = max(1, min(int(plan.get("limits", {}).get("concurrency", 1)), 8))
             timeout_s = max(10, min(int(plan.get("limits", {}).get("node_timeout_s", 600)), 7200))
             for layer_index, layer in enumerate(layers):
@@ -1544,7 +1592,7 @@ class CodexJobManager:
                 )
                 for node in pending:
                     statuses[node["id"]] = "running"
-                self._write_durable(run_root, durable)
+                self._write_durable(run_root, durable, "current_layer", "current_nodes", "heartbeat_at", "node_status", writer="layer-start")
                 results: list[dict[str, Any]] = []
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(concurrency, len(pending))) as pool:
                     futures = {
@@ -1556,7 +1604,7 @@ class CodexJobManager:
                             futures, timeout=1, return_when=concurrent.futures.FIRST_COMPLETED
                         )
                         durable["heartbeat_at"] = utc_now()
-                        self._write_durable(run_root, durable)
+                        self._write_durable(run_root, durable, "heartbeat_at", writer="heartbeat")
                         for future in done:
                             node = futures.pop(future)
                             try:
@@ -1615,7 +1663,16 @@ class CodexJobManager:
                                         "artifact_sha256": artifact["sha256"],
                                     },
                                 )
-                            self._write_durable(run_root, durable)
+                            self._write_durable(
+                                run_root,
+                                durable,
+                                "node_status",
+                                "artifacts",
+                                "provider_sessions",
+                                "codex_threads",
+                                "token_usage",
+                                writer="lane-degradation",
+                            )
                         except (OSError, ValueError) as exc:
                             failure = failures[0]
                             self._finish_failed(
@@ -1641,7 +1698,18 @@ class CodexJobManager:
                         return
                 durable["last_completed_layer"] = layer_index
                 durable["current_nodes"] = []
-                self._write_durable(run_root, durable)
+                self._write_durable(
+                    run_root,
+                    durable,
+                    "last_completed_layer",
+                    "current_nodes",
+                    "node_status",
+                    "artifacts",
+                    "provider_sessions",
+                    "codex_threads",
+                    "token_usage",
+                    writer="layer-complete",
+                )
 
             if any(statuses.get(node["id"]) not in {"done", "skipped"} for node in plan["nodes"]):
                 self._finish_failed(goal_id, run_root, durable, node_id=None, error_class="incomplete_dag")
@@ -1689,7 +1757,24 @@ class CodexJobManager:
                     "next_action": {"kind": "done", "reason": "all approved nodes, Critic, and status writer completed", "command_hint": ""},
                 }
             )
-            self._write_durable(run_root, durable)
+            self._write_durable(
+                run_root,
+                durable,
+                "state",
+                "health",
+                "pause_kind",
+                "current_nodes",
+                "node_status",
+                "artifacts",
+                "provider_sessions",
+                "codex_threads",
+                "token_usage",
+                "pending_gates",
+                "paused_envelope_path",
+                "heartbeat_at",
+                "next_action",
+                writer="run-complete",
+            )
             with self._mutex:
                 stopped = goal_id in self._stop_requested
             if stopped or self.store.get(goal_id).get("state") == "STOP_REQUESTED":
@@ -1712,14 +1797,24 @@ class CodexJobManager:
                 durable.update(
                     {
                         "state": "crashed",
-                        "health": "error",
+                        "health": "unknown",
                         "current_nodes": [],
                         "heartbeat_at": utc_now(),
                         "last_error": {"at": utc_now(), "class": exc.__class__.__name__, "node_id": None},
                         "next_action": {"kind": "inspect_crash", "reason": "Codex DAG orchestrator crashed", "command_hint": ""},
                     }
                 )
-                self._write_durable(run_root, durable)
+                self._write_durable(
+                    run_root,
+                    durable,
+                    "state",
+                    "health",
+                    "current_nodes",
+                    "heartbeat_at",
+                    "last_error",
+                    "next_action",
+                    writer="runner-crash",
+                )
             try:
                 self.store.set_state(
                     goal_id,

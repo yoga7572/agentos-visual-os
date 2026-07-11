@@ -8,7 +8,7 @@ from executor.app_server import CodexAppServer
 from executor.config import ExecutorConfig
 from executor.cursor_adapter import CursorACPAdapter
 from executor.dispatcher import BindingRegistry, cursor_status, event_envelope
-from executor.io import atomic_write_json
+from executor.io import atomic_write_json, read_json, utc_now
 from executor.handoff import ArtifactHandoffController
 from executor.service import ExecutorService
 
@@ -111,6 +111,7 @@ def test_inline_jsonrpc_gate_answer_does_not_restart_the_dag(tmp_path):
     )
     goal_id = created["goal_id"]
     service.store.approve(goal_id)
+    service.compile(goal_id)
     goal = service.store.get(goal_id, include_plan=True)
     run_root = service.store.goal_dir(goal_id) / "runs" / goal["plan"]["runTag"]
     gates = run_root / "_gates"
@@ -125,7 +126,19 @@ def test_inline_jsonrpc_gate_answer_does_not_restart_the_dag(tmp_path):
             "resume_mode": "inline-jsonrpc",
         },
     )
-    atomic_write_json(run_root / "_durable.json", {"state": "paused", "node_status": {"lane_01": "running"}})
+    durable = read_json(run_root / "_durable.json")
+    durable.update(
+        {
+            "state": "paused",
+            "health": "ok",
+            "pause_kind": "gate",
+            "node_status": {**durable["node_status"], "lane_01": "running"},
+            "pending_gates": ["lane_01-rpc-deadbeef"],
+            "heartbeat_at": utc_now(),
+            "next_action": {"kind": "wait_for_answer", "reason": "test inline approval", "command_hint": ""},
+        }
+    )
+    atomic_write_json(run_root / "_durable.json", durable)
     service.store.set_state(goal_id, "PAUSED_AT_GATE", actor="system", action="test.pause", force=True)
 
     answered = service.answer_gate(

@@ -129,4 +129,5 @@ def test_rejected_gate_never_recompiles_or_becomes_dispatchable(tmp_path):
 
     assert rejected["state"] == "REJECTED"
     assert not (run_root / "_compiled.resume.js").exists()
-    assert rejected["runtime"]["health"] == "gate_not_approved"
+    assert rejected["runtime"]["health"] == "ok"
+    assert rejected["runtime"]["last_error"]["class"] == "gate_not_approved"

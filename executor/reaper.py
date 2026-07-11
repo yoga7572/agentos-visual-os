@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from executor.durable import mutate_durable
 from executor.io import atomic_write_json, locked, read_json, utc_now
 
 
@@ -268,10 +269,11 @@ class ProcessReaper:
                 for node_id, status in list(statuses.items()):
                     if status == "running":
                         statuses[node_id] = "pending"
-                durable.update(
+                mutate_durable(
+                    run_root,
                     {
                         "state": "crashed" if pid_dead else "running",
-                        "health": "pid_dead" if pid_dead else "reaped",
+                        "health": "pid_dead" if pid_dead else "ok",
                         "current_nodes": [],
                         "node_status": statuses,
                         "heartbeat_at": utc_now(),
@@ -281,9 +283,9 @@ class ProcessReaper:
                             "reason": reason,
                             "command_hint": "",
                         },
-                    }
+                    },
+                    writer="reaper",
                 )
-                atomic_write_json(durable_path, durable)
             if goal.get("state") not in TERMINAL_GOAL_STATES:
                 self.store.set_state(
                     goal_id,

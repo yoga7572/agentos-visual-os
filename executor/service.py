@@ -12,6 +12,7 @@ from executor.companion_memory import CompanionMemoryProposals
 from executor.config import ExecutorConfig
 from executor.documents import DocumentGovernance
 from executor.dispatcher import BindingRegistry
+from executor.durable import mutate_durable
 from executor.handoff import ArtifactHandoffController
 from executor.io import atomic_write_json, create_json_once, read_json, read_ndjson_tail, sha256_file, utc_now
 from executor.knowledge import KnowledgeService, WikiStagingWriter
@@ -372,17 +373,18 @@ class ExecutorService:
         self.store.record_event(goal_id, actor="human", action="gate.answered", result="ok", artifact_path=answer_path, details={"gate_id": gate_id})
         if question.get("resume_mode") == "inline-jsonrpc":
             if isinstance(durable_before, dict):
-                durable_before.update(
+                mutate_durable(
+                    run_root,
                     {
                         "state": "running",
                         "health": "ok",
                         "pause_kind": None,
                         "pending_gates": [],
                         "heartbeat_at": utc_now(),
-                        "next_action": {"kind": "resume_provider", "reason": "app-server approval answer recorded", "command_hint": ""},
-                    }
+                        "next_action": {"kind": "resume_workflow", "reason": "app-server approval answer recorded", "command_hint": ""},
+                    },
+                    writer="gate-answer",
                 )
-                atomic_write_json(durable_path, durable_before)
             return self.store.set_state(
                 goal_id,
                 "RUNNING",
@@ -393,19 +395,20 @@ class ExecutorService:
             )
         if not gate_decision_approved(answer["decision"]):
             if isinstance(durable_before, dict):
-                durable_before.update(
+                mutate_durable(
+                    run_root,
                     {
                         "state": "failed",
-                        "health": "gate_not_approved",
+                        "health": "ok",
                         "pause_kind": None,
                         "current_nodes": [],
                         "pending_gates": [],
                         "heartbeat_at": utc_now(),
                         "last_error": {"at": utc_now(), "class": "gate_not_approved", "node_id": gate_id},
                         "next_action": {"kind": "done", "reason": "human did not approve the gated node", "command_hint": ""},
-                    }
+                    },
+                    writer="gate-rejection",
                 )
-                atomic_write_json(durable_path, durable_before)
             terminal = "REJECTED" if str(answer["decision"]).strip().lower() in {"reject", "deny", "stop"} else "FAILED"
             return self.store.set_state(
                 goal_id,
@@ -428,18 +431,20 @@ class ExecutorService:
                 if status == "done" and node_id in before_artifacts:
                     after_status[node_id] = "done"
                     after_artifacts[node_id] = before_artifacts[node_id]
-            durable_after["node_status"] = after_status
-            durable_after["artifacts"] = after_artifacts
-            durable_after["last_completed_layer"] = max(
-                int(durable_before.get("last_completed_layer", -1)),
-                int(durable_after.get("last_completed_layer", -1)),
-            )
-            durable_after["generation"] = int(durable_before.get("generation", 1)) + 1
-            durable_after["execution_channel"] = durable_before.get("execution_channel")
+            patch = {
+                "node_status": after_status,
+                "artifacts": after_artifacts,
+                "last_completed_layer": max(
+                    int(durable_before.get("last_completed_layer", -1)),
+                    int(durable_after.get("last_completed_layer", -1)),
+                ),
+                "generation": int(durable_before.get("generation", 1)) + 1,
+                "execution_channel": durable_before.get("execution_channel"),
+            }
             for key in ("codex_threads", "provider_sessions", "token_usage", "started_at"):
                 if durable_before.get(key):
-                    durable_after[key] = durable_before[key]
-            atomic_write_json(durable_path, durable_after)
+                    patch[key] = durable_before[key]
+            mutate_durable(run_root, patch, writer="gate-resume-merge")
         return self.store.get(goal_id, include_plan=True)
 
     def control(self, goal_id: str, action: str, rationale: str) -> dict[str, Any]:

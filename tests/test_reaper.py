@@ -43,11 +43,37 @@ def _ledger(service: ExecutorService, project: Path) -> tuple[str, Path, Path]:
         run_root / "_durable.json",
         {
             "schema_version": "agentos.durable.v1",
+            "plan_id": f"plan-{goal_id}",
+            "runTag": created["runTag"],
+            "runRoot": str(run_root),
+            "artifacts_dir": str(goal_dir / "runs"),
+            "plan_path": str(goal_dir / "plan.json"),
+            "plan_sha256": "a" * 64,
+            "compiler_path": str(ENGINE_ROOT / "plan-compile.js"),
+            "compiler_sha256": "b" * 64,
+            "compiled_path": str(run_root / "_compiled.js"),
+            "compiled_sha256": "c" * 64,
+            "generation": 1,
+            "workflow_run_id": None,
             "state": "running",
             "health": "ok",
+            "pause_kind": None,
+            "pid": os.getpid(),
+            "host": "test-host",
+            "started_at": utc_now(),
+            "updated_at": utc_now(),
             "heartbeat_at": utc_now(),
+            "heartbeat_ttl_s": 180,
+            "current_layer": 0,
             "node_status": {"root": "running"},
             "current_nodes": ["root"],
+            "last_completed_layer": -1,
+            "artifacts": {},
+            "pending_gates": [],
+            "paused_envelope_path": None,
+            "last_error": None,
+            "last_return_envelope": {},
+            "next_action": {"kind": "resume_workflow", "reason": "test run active", "command_hint": ""},
         },
     )
     service.store.set_state(goal_id, "RUNNING", actor="system", action="fixture.running", force=True)
@@ -123,7 +149,7 @@ def test_reaper_recovers_sidecar_restart_orphan_process_group(tmp_path):
         assert read_json(goal_dir / "codex-job.json")["state"] == "reaped"
         assert service.store.get(goal_id)["state"] == "STOPPED"
         durable = read_json(run_root / "_durable.json")
-        assert durable["health"] == "reaped"
+        assert durable["health"] == "ok"
         assert durable["node_status"]["root"] == "pending"
     finally:
         _cleanup(process)
