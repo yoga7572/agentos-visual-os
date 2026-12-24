@@ -14,7 +14,7 @@ Date: 2026-07-10 (Asia/Shanghai)
 | BFF zero-write invariant | BFF OpenAPI only GET; live 18-GET sweep zero diff on 38 non-ambient roots | PROVEN; TWO ACTIVE SESSION JSONL FILES EXPLICITLY EXCLUDED AS AMBIENT WRITERS |
 | No autonomous irreversible action | reject/redirect fail closed; launchd disable only creates gated plan | PROVEN |
 
-Latest checks: `177 passed`; Ruff/frontend/JS/shell/diff all green; desktop and 390x844 browser green. See `executor/HANDOFF.md` for exact evidence and limitations.
+Latest checks: `177 passed`; Ruff/frontend/JS/shell/diff all green; desktop and 390x844 browser green.
 
 This audit uses the overnight brief and `PLATFORM-SSOT-v1.md` as acceptance scope. Unit/fake-CLI tests prove specific branches; final real-process claims additionally require the recorded Codex pilot.
 

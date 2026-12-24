@@ -12,9 +12,7 @@ from executor.config import ExecutorConfig
 from executor.io import atomic_write_json, read_json, utc_now
 from executor.reaper import process_birth_marker, process_identity
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _service(tmp_path: Path) -> tuple[ExecutorService, Path]:

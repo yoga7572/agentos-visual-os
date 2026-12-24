@@ -16,9 +16,7 @@ from executor.runner import _claude_argv, _project_stream_line
 from executor.router import classify_goal
 from executor.service import ExecutorService
 from tests.writeaudit import diff_manifests, snapshot
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _service(tmp_path: Path) -> tuple[ExecutorService, Path]:

@@ -14,9 +14,7 @@ from executor.operator_cli import _run_loop_series
 from executor.main import create_app
 from executor.service import ExecutorService
 from executor.workflows import WorkflowTemplateRenderer
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _fake_codex(tmp_path: Path) -> Path:

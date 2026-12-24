@@ -81,7 +81,10 @@ def test_run_sh_startup_does_not_leave_repo_pycache():
             if proc.poll() is not None:
                 output = proc.stdout.read() if proc.stdout else ""
                 pytest.fail(f"run.sh exited early with {proc.returncode}: {output}")
-            curl_result = subprocess.run(["curl", "-fsS", url], capture_output=True, text=True, timeout=2)
+            try:
+                curl_result = subprocess.run(["curl", "-fsS", url], capture_output=True, text=True, timeout=2)
+            except subprocess.TimeoutExpired:
+                continue
             if curl_result.returncode == 0:
                 assert '"id":"tmux"' in curl_result.stdout
                 assert '"id":"skills"' in curl_result.stdout

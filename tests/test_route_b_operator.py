@@ -11,9 +11,7 @@ from executor.dispatcher import BindingRegistry, cursor_status, event_envelope
 from executor.io import atomic_write_json, read_json, utc_now
 from executor.handoff import ArtifactHandoffController
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def test_binding_registry_and_unified_event_envelope_are_explicit():

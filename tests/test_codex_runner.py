@@ -11,9 +11,7 @@ from executor.config import ExecutorConfig
 from executor.io import sha256_file
 from executor.main import DispatchRequest
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _fake_codex(tmp_path: Path) -> Path:

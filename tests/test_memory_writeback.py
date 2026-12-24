@@ -11,9 +11,10 @@ import pytest
 from executor.config import ExecutorConfig
 from executor.config import REPO_ROOT
 from executor.service import ExecutorService
+from tests.engine import ENGINE_ROOT
 
 
-ENGINE_ROOT = Path.home() / "agentos-engine"
+MEMORY_READER = Path.home() / ".claude" / "hooks" / "memory-recall.py"
 
 
 def _service(tmp_path: Path, *, enabled: bool = True, root: Path | None = None) -> tuple[ExecutorService, Path, Path]:
@@ -150,6 +151,7 @@ def test_pointer_only_seal_remains_explicit_opt_out(tmp_path):
     assert seal["automation"] == "manual-pointers-only"
 
 
+@pytest.mark.skipif(not MEMORY_READER.is_file(), reason="needs a local memory-recall.py hook")
 def test_written_card_is_recallable_by_installed_memory_reader(tmp_path):
     fake_home = tmp_path / "home"
     memory_root = fake_home / ".claude" / "projects" / "demo-project" / "memory"
@@ -165,7 +167,7 @@ def test_written_card_is_recallable_by_installed_memory_reader(tmp_path):
     completed = subprocess.run(
         [
             sys.executable,
-            str(Path.home() / ".claude" / "hooks" / "memory-recall.py"),
+            str(MEMORY_READER),
             "--query",
             "Round2RecallFixture",
             "--project",

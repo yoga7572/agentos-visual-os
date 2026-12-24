@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from server.adapters.trellis_mem import TrellisMemService  # noqa: E402
 from tests.writeaudit import diff_manifests, snapshot  # noqa: E402
 
-EVIDENCE_PATH = ROOT / "tests" / "evidence" / "trellis-mem-readonly-0708.txt"
+EVIDENCE_PATH = ROOT / "var" / "evidence" / "trellis-mem-readonly.txt"
 
 
 def _manifest_hash(manifest: dict) -> str:

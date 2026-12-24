@@ -9,9 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from executor.config import ExecutorConfig
 from executor.main import create_app
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _inventory() -> dict:

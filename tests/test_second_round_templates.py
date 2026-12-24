@@ -9,9 +9,7 @@ from executor.codex_runner import _validate_json_schema
 from executor.config import ExecutorConfig
 from executor.router import classify_goal
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _service(tmp_path: Path) -> tuple[ExecutorService, Path]:

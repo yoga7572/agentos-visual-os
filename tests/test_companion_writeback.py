@@ -8,9 +8,7 @@ import pytest
 from executor.config import ExecutorConfig, REPO_ROOT
 from executor.io import sha256_file
 from executor.service import ExecutorService
-
-
-ENGINE_ROOT = Path.home() / "agentos-engine"
+from tests.engine import ENGINE_ROOT
 
 
 def _fake_codex(tmp_path: Path) -> Path:

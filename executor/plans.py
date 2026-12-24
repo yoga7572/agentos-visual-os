@@ -41,6 +41,8 @@ def build_plan(
     if not isinstance(template_kind, str):
         return None
     template_path = config.template_path(template_kind)
+    if not template_path.is_file():
+        raise ValueError(f"plan template '{template_kind}' is unavailable; set AGENTOS_ENGINE_ROOT to the plan engine")
     template = json.loads(template_path.read_text(encoding="utf-8"))
     artifact_root = (goal_dir / "runs").resolve(strict=False)
     run_root = (artifact_root / run_tag).resolve(strict=False)
@@ -62,7 +64,7 @@ def build_plan(
 
     common_root = Path(os.path.commonpath([project_root, run_root])).resolve(strict=True)
     if not any(
-        common_root.is_relative_to(root.expanduser().resolve(strict=True))
+        common_root.is_relative_to(root.expanduser().resolve(strict=False))
         for root in config.allowed_project_roots
     ):
         raise ValueError("project and platform data do not share an allowed execution root")

@@ -7,7 +7,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AGENTOS_ROOT = Path.home() / "agentos-engine"
-DEFAULT_ALLOWED_PROJECT_ROOTS = (Path.home() / "projects", Path.home() / "workspace")
+DEFAULT_ALLOWED_PROJECT_ROOTS = (REPO_ROOT, Path.home() / "projects", Path.home() / "workspace")
 DEFAULT_WIKI_ROOT = Path.home() / "LLMwiki"
 DEFAULT_RECLAUDE_BIN = Path.home() / ".local/bin/reclaude"
 DEFAULT_RECLAUDE_CA = Path.home() / ".reclaude/ca.pem"

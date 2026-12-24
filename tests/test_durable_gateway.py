@@ -9,9 +9,7 @@ import pytest
 
 from executor.durable import mutate_durable, validate_durable_ledger
 from executor.io import atomic_write_json, read_json, utc_now
-
-
-ENGINE_COMPILER = Path.home() / "agentos-engine" / "plan-compile.js"
+from tests.engine import ENGINE_COMPILER
 
 
 def _ledger(run_root: Path) -> dict:

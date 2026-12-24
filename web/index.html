@@ -70,7 +70,7 @@
               <label>单路失败<select id="operatorLaneError"><option value="continue">留证继续</option><option value="terminate">整图停止</option><option value="drop">只留成功路</option></select></label>
             </div>
             <label for="operatorProjectRoot">目标项目根</label>
-            <input id="operatorProjectRoot" value="/path/to/agentos-visual-os" />
+            <input id="operatorProjectRoot" placeholder="/path/to/project (empty = this repo)" />
             <label class="seal-option operator-approve"><input id="operatorApprovePlan" type="checkbox" /> 我已审阅模板参数：固化 plan vN 并立即前台执行</label>
             <button type="submit" class="primary-action operator-run-button">渲染任务图 <span>↗</span></button>
             <small class="operator-boundary">`max_lanes` 限生成；`concurrency` 限同时跑。两道阀独立，模板禁止并行改同一产物。</small>
@@ -157,7 +157,7 @@
             </div>
             <p id="coachHint" class="coach-hint">先补全交付、证据门和边界；调研类会提醒 research-cognition。</p>
             <label for="projectRootInput">目标项目根</label>
-            <input id="projectRootInput" value="/path/to/agentos-visual-os" />
+            <input id="projectRootInput" placeholder="/path/to/project (empty = this repo)" />
             <div class="form-foot">
               <small>原始 goal 不落盘；只存脱敏标题与 SHA-256。</small>
               <button type="submit" class="primary-action">生成任务信封</button>
@@ -244,7 +244,7 @@
           <article class="surface knowledge-search">
             <div class="panel-heading"><strong>问项目文档</strong><small>explicit isolated QMD index</small></div>
             <form id="projectSearchForm" class="stack-form">
-              <input id="documentSearchRoot" value="/path/to/demo-project" aria-label="Document project root" />
+              <input id="documentSearchRoot" placeholder="/path/to/project" aria-label="Document project root" />
               <div class="project-index-control">
                 <div><strong id="documentIndexStatus">语义索引未检查</strong><small id="documentIndexDetail">只在明确点击后构建；项目文件只读</small></div>
                 <button id="buildDocumentIndexButton" type="button" class="secondary-action">构建 / 更新语义索引</button>
@@ -257,7 +257,7 @@
         <article class="surface document-governance">
           <div class="panel-heading"><strong>文档分层体检</strong><small>SSOT / formal / process / stale / archived</small></div>
           <form id="documentAuditForm" class="inline-form wide">
-            <input id="documentAuditRoot" value="/path/to/demo-project" />
+            <input id="documentAuditRoot" placeholder="/path/to/project" />
             <button type="submit" class="primary-action small">只读体检</button>
           </form>
           <div id="documentAuditSummary" class="document-summary"></div>

@@ -11,7 +11,6 @@ Date: 2026-07-10 (Asia/Shanghai)
 - Added five P4 action kinds. A real UI click created PENDING goal `g-20260710-065451-74d88570`; no child process started.
 - Added launchd change ledger. Live observer saw 13 declarations, 11 observed services and 2 nonzero last exits; no service was disabled.
 - Desktop and 390x844 browser QA passed; mobile `scrollWidth=innerWidth=390`.
-- Detailed current evidence and limits are in `executor/HANDOFF.md`.
 
 ## Final Result
 

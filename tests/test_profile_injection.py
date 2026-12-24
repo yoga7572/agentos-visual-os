@@ -6,9 +6,7 @@ from pathlib import Path
 
 from executor.profile_context import ProfileContextProvider
 from executor.workflows import WorkflowTemplateRenderer
-
-
-ENGINE_COMPILER = Path.home() / "agentos-engine" / "plan-compile.js"
+from tests.engine import ENGINE_COMPILER
 
 
 def _write_profile(root: Path) -> None:

@@ -18,6 +18,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests.engine import ENGINE_ROOT  # noqa: E402
 from tests.writeaudit import FileManifest, diff_manifests, file_sha256, snapshot  # noqa: E402
 
 SOURCE_IDS = [
@@ -46,7 +47,7 @@ STATIC_AUDIT_PATHS = [
     Path.home() / ".claude" / "settings.json",
     Path.home() / ".claude" / "hooks",
     Path.home() / ".claude.json",
-    Path.home() / "agentos-engine",
+    ENGINE_ROOT,
 ]
 DISCOVERY_BASES = [
     Path.home() / "projects",

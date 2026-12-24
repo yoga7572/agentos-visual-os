@@ -10,7 +10,6 @@ from typing import Literal
 
 from server.contracts import SourceResult
 
-TRELLIS_BIN = Path.home() / ".nvm/versions/node/v24.15.0/bin/trellis"
 TMUX_TIMEOUT_SECONDS = 3.0
 TRELLIS_TIMEOUT_SECONDS = 10.0
 PROC_PROBE_TIMEOUT_SECONDS = 2.0
@@ -68,9 +67,10 @@ def _tmux_bin() -> str:
 
 
 def _trellis_bin() -> str:
-    if not TRELLIS_BIN.exists() or not os.access(TRELLIS_BIN, os.X_OK):
-        raise ProcError("cmd_not_found", f"trellis command not found: {TRELLIS_BIN}")
-    return str(TRELLIS_BIN)
+    path = shutil.which(os.environ.get("AVOS_TRELLIS_BIN") or "trellis")
+    if not path:
+        raise ProcError("cmd_not_found", "trellis command not found")
+    return path
 
 
 def _pgrep_bin() -> str:

@@ -19,9 +19,9 @@ from executor.notifications import NotificationDispatcher
 from executor.prompting import PromptCoach
 from executor.remote import execution_capacity, normalize_origin, remote_access_status, trusted_write_networks
 from executor.service import ExecutorService
+from tests.engine import ENGINE_ROOT
 
 
-ENGINE_ROOT = Path.home() / "agentos-engine"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
