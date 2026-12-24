@@ -9,7 +9,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_AGENTOS_ROOT = Path.home() / "agentos-engine"
 DEFAULT_ALLOWED_PROJECT_ROOTS = (REPO_ROOT, Path.home() / "projects", Path.home() / "workspace")
 DEFAULT_WIKI_ROOT = Path.home() / "LLMwiki"
-DEFAULT_RECLAUDE_BIN = Path.home() / ".local/bin/reclaude"
+DEFAULT_CLAUDE_BIN = "claude"
+# Used only when AGENTOS_CLAUDE_BIN points to a wrapper named "reclaude".
 DEFAULT_RECLAUDE_CA = Path.home() / ".reclaude/ca.pem"
 DEFAULT_RECLAUDE_STATE = Path.home() / ".reclaude/state.json"
 
@@ -28,7 +29,7 @@ class ExecutorConfig:
     agentos_root: Path = DEFAULT_AGENTOS_ROOT
     allowed_project_roots: tuple[Path, ...] = DEFAULT_ALLOWED_PROJECT_ROOTS
     auto_channel_enabled: bool = False
-    claude_bin: str = str(DEFAULT_RECLAUDE_BIN)
+    claude_bin: str = DEFAULT_CLAUDE_BIN
     reclaude_ca_path: Path = DEFAULT_RECLAUDE_CA
     reclaude_state_path: Path = DEFAULT_RECLAUDE_STATE
     claude_probe_timeout_s: float = 30.0
@@ -81,7 +82,7 @@ class ExecutorConfig:
             agentos_root=Path(os.environ.get("AGENTOS_ENGINE_ROOT", DEFAULT_AGENTOS_ROOT)).expanduser(),
             allowed_project_roots=roots,
             auto_channel_enabled=_enabled(os.environ.get("AGENTOS_AUTO_CHANNEL")),
-            claude_bin=os.environ.get("AGENTOS_CLAUDE_BIN", str(DEFAULT_RECLAUDE_BIN)),
+            claude_bin=os.environ.get("AGENTOS_CLAUDE_BIN") or DEFAULT_CLAUDE_BIN,
             reclaude_ca_path=Path(os.environ.get("AGENTOS_RECLAUDE_CA", DEFAULT_RECLAUDE_CA)).expanduser(),
             reclaude_state_path=Path(os.environ.get("AGENTOS_RECLAUDE_STATE", DEFAULT_RECLAUDE_STATE)).expanduser(),
             claude_probe_timeout_s=float(os.environ.get("AGENTOS_CLAUDE_PROBE_TIMEOUT_S", "30")),

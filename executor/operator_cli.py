@@ -172,8 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def _run(args: argparse.Namespace) -> int:
     service = ExecutorService()
     if args.command == "templates":
         print(json.dumps(service.operator.catalog(), ensure_ascii=False, indent=2))
@@ -212,6 +211,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Run is waiting for human input: {state}", file=sys.stderr)
         return 3
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except (ValueError, OSError) as exc:
+        print(f"agentos: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

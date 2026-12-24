@@ -14,7 +14,7 @@ from server.redact import redact_json
 
 PROFILES_PATH = Path(__file__).with_name("runtime-profiles.yaml")
 PROVIDERS = {"claude", "codex", "cursor"}
-ADAPTERS = {"reclaude-cli", "app-server", "acp"}
+ADAPTERS = {"claude-cli", "app-server", "acp"}
 SENSITIVE_KEYS = {"authorization", "x-api-key", "api_key", "token", "cookie", "password", "secret"}
 
 

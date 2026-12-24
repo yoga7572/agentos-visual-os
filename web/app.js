@@ -1223,7 +1223,7 @@ function bindEvents() {
       const created = await writeApi("/api/operator/runs", "POST", {
         template_id: templateId,
         parameters,
-        project_root: document.getElementById("operatorProjectRoot").value,
+        project_root: document.getElementById("operatorProjectRoot").value.trim() || null,
         approve_plan: approvePlan,
       });
       await refreshBase();
@@ -1246,7 +1246,7 @@ function bindEvents() {
   document.getElementById("goalForm")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const goal = document.getElementById("goalInput").value;
-    const projectRoot = document.getElementById("projectRootInput").value;
+    const projectRoot = document.getElementById("projectRootInput").value.trim() || null;
     if (!safeText(goal).trim()) return showToast("目标不能为空", true);
     try {
       const created = await writeApi("/api/goals", "POST", { goal, project_root: projectRoot });

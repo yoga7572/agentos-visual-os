@@ -476,7 +476,7 @@ async def test_operator_api_creates_reviewable_run_and_exposes_node_session(tmp_
         "node_id": "lane_01",
         "provider": "claude",
         "session": None,
-        "binding": "claude-reclaude",
+        "binding": "claude-headless",
         "takeover": {"available": False, "reason": "session_not_started"},
         "review_available": False,
         "events": [],

@@ -49,7 +49,7 @@ Both services bind to 127.0.0.1. Runtime data goes to `var/`, which git ignores.
 |---|---|
 | `AGENTOS_ENGINE_ROOT` | Folder of the external plan engine |
 | `AGENTOS_ALLOWED_PROJECT_ROOTS` | Folders goals may work in, separated by `:`. Default: this repo, `~/projects`, `~/workspace` |
-| `AGENTOS_CLAUDE_BIN` | Claude command for Claude nodes. The default is `~/.local/bin/reclaude`, a local gateway wrapper; set it to `claude` for the stock CLI |
+| `AGENTOS_CLAUDE_BIN` | Claude command for Claude nodes. Default: `claude`. `/health` only checks that the command exists, not that you are logged in. A wrapper named `reclaude` (a local gateway) gets extra CA and daemon checks |
 | `TRELLIS_TASKS_BASE_DIRS`, `CODEX_EVENTS_ROOTS`, `AGENTOS_RUNS_ROOTS` | Folders the panel scans, separated by `:` |
 | `AVOS_TRELLIS_BIN` | Path to `trellis` if it is not on `PATH` |
 
@@ -62,7 +62,7 @@ Both services bind to 127.0.0.1. Runtime data goes to `var/`, which git ignores.
 node tests/frontend_smoke.js
 ```
 
-Without the engine, the tests listed in `tests/requires_engine.txt` are skipped. The last run without it gave 167 passed and 81 skipped. The skipped tests have not been re-run since the project was prepared for publication. The key-shaped strings in `tests/` are made-up inputs for the redaction tests.
+Without the engine, the tests listed in `tests/requires_engine.txt` are skipped. The last run without it gave 173 passed and 81 skipped. The skipped tests have not been re-run since the project was prepared for publication. The key-shaped strings in `tests/` are made-up inputs for the redaction tests.
 
 ## Documents
 

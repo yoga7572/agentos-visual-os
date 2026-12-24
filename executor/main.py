@@ -123,7 +123,8 @@ class DocumentIndexRequest(StrictRequest):
 class WorkflowRunRequest(StrictRequest):
     template_id: str = Field(min_length=2, max_length=64)
     parameters: dict[str, Any] = Field(default_factory=dict)
-    project_root: str = Field(min_length=1, max_length=4000)
+    # Empty or missing means this repository, as in GoalCreate.
+    project_root: str | None = Field(default=None, max_length=4000)
     approve_plan: bool = False
 
 

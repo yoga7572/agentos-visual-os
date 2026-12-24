@@ -125,6 +125,17 @@ class ExecutorService:
         if meta.get("plan_sha256") != sha256_file(plan_path):
             self.store.set_state(goal_id, "PENDING_APPROVAL", actor="system", action="plan.approval_hash_mismatch", result="blocked", force=True)
             raise ValueError("plan.json changed after approval; approve a new version")
+        if not self.config.compiler_path.is_file():
+            self.store.set_state(
+                goal_id,
+                "COMPILE_FAILED",
+                actor="system",
+                action="plan.compile",
+                result="error",
+                details={"error_class": "EngineMissing"},
+                force=True,
+            )
+            raise ValueError("plan engine is missing: plan-compile.js not found; set AGENTOS_ENGINE_ROOT to the plan engine")
         run_root = goal_dir / "runs" / plan["runTag"]
         out_path = run_root / ("_compiled.resume.js" if answers else "_compiled.js")
         argv = ["node", str(self.config.compiler_path), str(plan_path), "--out", str(out_path)]

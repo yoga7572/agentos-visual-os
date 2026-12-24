@@ -17,7 +17,7 @@ from tests.engine import ENGINE_ROOT
 def test_binding_registry_and_unified_event_envelope_are_explicit():
     registry = BindingRegistry()
 
-    assert registry.resolve("claude")["adapter"] == "reclaude-cli"
+    assert registry.resolve("claude")["adapter"] == "claude-cli"
     assert registry.resolve("codex-runner")["adapter"] == "app-server"
     assert registry.resolve("cursor")["minimum_version"] == "3.9.8"
     event = event_envelope(
@@ -192,7 +192,7 @@ def test_artifact_handoff_policy_encodes_cross_cli_redlines(tmp_path):
     value = ArtifactHandoffController().write_policy(
         tmp_path,
         {"runTag": "run-b", "nodes": [{"id": "plan"}, {"id": "implement"}]},
-        {"plan": "claude-reclaude", "implement": "codex-interactive"},
+        {"plan": "claude-headless", "implement": "codex-interactive"},
     )
 
     assert value["event_ownership"] == "provider-events-not-git-status"

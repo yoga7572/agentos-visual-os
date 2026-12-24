@@ -614,7 +614,7 @@ class WorkflowOperator:
         *,
         template_id: str,
         parameters: dict[str, Any] | None,
-        project_root: str | Path,
+        project_root: str | Path | None,
         approve_plan: bool = False,
     ) -> dict[str, Any]:
         template, clean_params = self.renderer.validate_parameters(template_id, parameters)

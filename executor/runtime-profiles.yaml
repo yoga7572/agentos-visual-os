@@ -1,12 +1,9 @@
 schema_version: agentos.runtime-profiles.v1
 profiles:
-  claude-reclaude:
+  claude-headless:
     provider: claude
-    adapter: reclaude-cli
+    adapter: claude-cli
     transport: stream-json
-    requires:
-      - reclaude-daemon
-      - reclaude-ca
   codex-interactive:
     provider: codex
     adapter: app-server
@@ -19,6 +16,6 @@ profiles:
     minimum_version: 3.9.8
     enabled: false
 bindings:
-  claude: claude-reclaude
+  claude: claude-headless
   codex-runner: codex-interactive
   cursor: cursor-acp
